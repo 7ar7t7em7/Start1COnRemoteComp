@@ -38,7 +38,7 @@ public class ExchangeService {
         String mainOpId = "UC-" + (System.currentTimeMillis() % 100000);
         AppLogger.pushOperationId(mainOpId);
         AppLogger.setContextDbSign(centralServer.getDbSign() != null ? centralServer.getDbSign().trim() : "");
-        StageTimer st = new StageTimer("выгрузка из центра " + centralServer.getName());
+        StageTimer st = new StageTimer(1, "выгрузка из центра " + centralServer.getName()); 
 
         try {
             for (ServerInfo target : targets) {
@@ -172,7 +172,7 @@ public class ExchangeService {
 
             // Копируем файлы на периферию
             boolean allSuccess = copyAndLoadToPeripherals(centralServer, targets, mainOpId);
-            st.mark("копирование и загрузка выполнены");
+            st.mark("→ этап 2/4 завершён");
             if (allSuccess) {
                 return new ExchangeResult(true, "УСПЕШНОЕ ЗАВЕРШЕНИЕ ПРОЦЕССА ВЫГРУЗКИ ИЗ ЦЕНТРА И ЗАГРУЗКИ В ПЕРИФЕРИЮ");
             } else {
@@ -199,7 +199,7 @@ public class ExchangeService {
         String mainOpId = "UP-" + (System.currentTimeMillis() % 100000);
         AppLogger.pushOperationId(mainOpId);
         AppLogger.setContextDbSign(peripheralServer.getDbSign() != null ? peripheralServer.getDbSign().trim() : "");
-        StageTimer st = new StageTimer("выгрузка из периферии " + peripheralServer.getName());
+        StageTimer st = new StageTimer(3, "выгрузка из периферии " + peripheralServer.getName());
 
         try {
             ExchangeStateStore.begin(peripheralServer, ExchangeStage.UNLOAD_FROM_PERIPHERY, mainOpId);
@@ -367,7 +367,7 @@ public class ExchangeService {
         // Меняем контекст на центральную базу (для лога)
         String previousContext = AppLogger.getContextDbSign();
         AppLogger.setContextDbSign(centralServer.getDbSign() != null ? centralServer.getDbSign().trim() : "");
-        StageTimer st = new StageTimer("загрузка в центр " + centralServer.getName());
+        StageTimer st = new StageTimer(4, "загрузка в центр " + centralServer.getName());   
 
         try {
             AppLogger.milestone(">>> НАЧАЛО ЗАГРУЗКИ В ЦЕНТРАЛЬНУЮ БАЗУ: " + centralServer.getName() + " <<<");
@@ -572,7 +572,7 @@ public class ExchangeService {
         // Меняем контекст на периферийную базу
         String previousContext = AppLogger.getContextDbSign();
         AppLogger.setContextDbSign(peripheralServer.getDbSign() != null ? peripheralServer.getDbSign().trim() : "");
-        StageTimer st = new StageTimer("загрузка в периферию " + peripheralServer.getName());
+        StageTimer st = new StageTimer(2, "загрузка в периферию " + peripheralServer.getName()); 
 
         try {
             AppLogger.info("==========================================================");
