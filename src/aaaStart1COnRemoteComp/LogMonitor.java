@@ -67,6 +67,9 @@ public class LogMonitor {
 		AppLogger.info("Ожидаем завершения работы 1С по лог-файлу: " + logFileName + " (ожидаем операций: "
 				+ expectedOperations + ")");
 
+		// Размер "хвоста" для быстрой проверки (100 КБ)
+		final int TAIL_SIZE_BYTES = 1024 * 100; 
+
 		while (true) {
 			long elapsed = (System.currentTimeMillis() - startTime) / 1000;
 			if (elapsed > MAX_WAIT_SECONDS) {
@@ -86,67 +89,32 @@ public class LogMonitor {
 					continue;
 				}
 
-				String logContent = transfer.readFile(remoteShare, logFileName, "Cp866");
+				// ЧИТАЕМ ТОЛЬКО ХВОСТ ФАЙЛА
+				String logTail = transfer.readFileTail(remoteShare, logFileName, TAIL_SIZE_BYTES, "Cp866");
 
-				int successCount = countOccurrences(logContent, "DistUplSuc")
-						+ countOccurrences(logContent, "DistDnldSuc");
-				int failCount = countOccurrences(logContent, "DistDnldFail")
-						+ countOccurrences(logContent, "DistUplFail") + countOccurrences(logContent, "DistDnlErr")
-						+ countOccurrences(logContent, "DistUplErr");
+				// Считаем маркеры ТОЛЬКО в хвосте
+				int successCount = countOccurrences(logTail, "DistUplSuc")
+						+ countOccurrences(logTail, "DistDnldSuc");
+				int failCount = countOccurrences(logTail, "DistDnldFail")
+						+ countOccurrences(logTail, "DistUplFail") + countOccurrences(logTail, "DistDnlErr")
+						+ countOccurrences(logTail, "DistUplErr");
 
 				if (failCount > 0) {
+				    // Если нашли ошибку, скачиваем лог целиком для анализа
+				    AppLogger.info("В хвосте лога найден маркер ошибки. Скачиваем лог для анализа...");
+				    File downloadedFile = downloadLog(transfer, remoteShare, logFileName);
 
-				    // Сначала скачиваем лог на локальный компьютер
-				    File downloadedFile = null;
-
-				    try {
-				        File localDir = new File("D:\\ae\\Logs");
-				        if (!localDir.exists()) {
-				            localDir.mkdirs();
-				        }
-
-				        String localPath = localDir.getAbsolutePath()
-				                + File.separator + logFileName;
-
-				        transfer.download(remoteShare, logFileName, localPath);
-				        downloadedFile = new File(localPath);
-
-				        AppLogger.info("Лог-файл с ошибкой сохранен: " + localPath);
-
-				    } catch (Exception e) {
-				        AppLogger.error("Не удалось скачать лог с ошибкой: "
-				                + e.getMessage());
-				    }
-
-				    // Проверяем конкретную причину ошибки
-				    String fatalError = extractFatalUploadError(logContent);
-
+				    String fatalError = extractFatalUploadError(logTail);
 				    if (fatalError != null) {
 				        AppLogger.error(fatalError);
-
-				        return new LogResult(
-				                downloadedFile,
-				                false,
-				                fatalError,
-				                true
-				        );
+				        return new LogResult(downloadedFile, false, fatalError, true);
 				    }
-
-				    AppLogger.error("В лог-файле найден маркер ОШИБКИ. "
-				            + "Прерываем ожидание.");
-
-				    return new LogResult(
-				            downloadedFile,
-				            false,
-				            "Найдены маркеры ошибок в логе",
-				            false
-				    );
+				    return new LogResult(downloadedFile, false, "Найдены маркеры ошибок в логе", false);
 				}
 
 				if (successCount >= expectedOperations) {
-					AppLogger.milestone(
-							"В лог-файле найдено " + successCount + " маркеров успешного завершения. Всё готово.");
-					break;
+					AppLogger.milestone("В лог-файле найдено " + successCount + " маркеров успешного завершения. Всё готово.");
+					break; // Выходим из цикла, чтобы скачать лог целиком
 				}
 
 			} catch (Exception e) {
@@ -154,24 +122,29 @@ public class LogMonitor {
 			}
 		}
 
-		try {
-			File localDir = new File("D:\\ae\\Logs");
-			if (!localDir.exists())
-				localDir.mkdirs();
-			String localPath = localDir.getAbsolutePath() + File.separator + logFileName;
-			transfer.download(remoteShare, logFileName, localPath);
-
-			File downloadedFile = new File(localPath);
-			long sizeInBytes = downloadedFile.length();
-			// Переводим в КБ (или оставляем в байтах, как удобнее)
-			long sizeInKb = sizeInBytes / 1024;
-
-			AppLogger.info("Лог-файл 1С скачан с сервера: " + localPath + " (Размер: " + sizeInKb + " КБ)");
-			return new LogResult(downloadedFile, true, null, false);
-		} catch (Exception e) {
-			AppLogger.error("Не удалось скачать лог: " + e.getMessage());
-			return new LogResult(null, false, "Не удалось скачать лог: " + e.getMessage(), false);
+		// Скачиваем лог ОДИН РАЗ после успешного завершения
+		File downloadedFile = downloadLog(transfer, remoteShare, logFileName);
+		if (downloadedFile != null) {
+		    long sizeInKb = downloadedFile.length() / 1024;
+		    AppLogger.info("Лог-файл 1С скачан с сервера: " + downloadedFile.getAbsolutePath() + " (Размер: " + sizeInKb + " КБ)");
+		    return new LogResult(downloadedFile, true, null, false);
+		} else {
+		    return new LogResult(null, false, "Не удалось скачать лог", false);
 		}
+	}
+
+	// Вспомогательный метод для скачивания лога
+	private static File downloadLog(SmbFileTransfer transfer, String remoteShare, String logFileName) {
+	    try {
+	        File localDir = new File("D:\\ae\\Logs");
+	        if (!localDir.exists()) localDir.mkdirs();
+	        String localPath = localDir.getAbsolutePath() + File.separator + logFileName;
+	        transfer.download(remoteShare, logFileName, localPath);
+	        return new File(localPath);
+	    } catch (Exception e) {
+	        AppLogger.error("Не удалось скачать лог: " + e.getMessage());
+	        return null;
+	    }
 	}
 
 	/**

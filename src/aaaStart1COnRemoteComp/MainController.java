@@ -766,7 +766,7 @@ public class MainController {
         Task<Void> pingTask = new Task<>() {
             @Override
             protected Void call() {
-                if (ServerAvailabilityChecker.isAvailable(server)) {
+                if (ServerAvailabilityChecker.isAvailableThorough(server)) {
                     AppLogger.info("Сервер " + server.getIp()
                             + " ДОСТУПЕН (Ping прошел успешно).");
                 } else {

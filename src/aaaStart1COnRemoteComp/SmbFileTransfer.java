@@ -175,4 +175,48 @@ public class SmbFileTransfer {
         }
         return false;
     }
+    /**
+     * Читает только конец файла (последние maxBytes байт).
+     * Это позволяет быстро проверять маркеры в логах, не скачивая весь файл целиком.
+     */
+    /**
+     * Читает только конец файла (последние maxBytes байт).
+     * Это позволяет быстро проверять маркеры в логах, не скачивая весь файл целиком.
+     */
+    public String readFileTail(String remoteSharePath, String remoteFileName, int maxBytes, String charsetName) throws Exception {
+        jcifs.smb.SmbFile file = new jcifs.smb.SmbFile(remoteSharePath + remoteFileName, auth);
+        long fileSize = file.length();
+        
+        // Если файл маленький, читаем его целиком
+        long startPos = Math.max(0, fileSize - maxBytes);
+        int bytesToRead = (int) (fileSize - startPos);
+        
+        if (bytesToRead <= 0) return "";
+
+        jcifs.smb.SmbRandomAccessFile raf = null;
+        try {
+            raf = new jcifs.smb.SmbRandomAccessFile(file, "r");
+            raf.seek(startPos);
+            byte[] buffer = new byte[bytesToRead];
+            int totalRead = 0;
+            while (totalRead < bytesToRead) {
+                int read = raf.read(buffer, totalRead, bytesToRead - totalRead);
+                if (read == -1) break;
+                totalRead += read;
+            }
+            
+            // Возвращаем прочитанный кусок в нужной кодировке
+            return new String(buffer, 0, totalRead, charsetName);
+            
+        } finally {
+            if (raf != null) {
+                try {
+                    raf.close();
+                } catch (Exception e) {
+                    // Игнорируем ошибку закрытия
+                }
+            }
+        }
+    }
+
 }

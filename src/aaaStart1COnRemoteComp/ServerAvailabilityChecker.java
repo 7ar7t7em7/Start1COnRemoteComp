@@ -1,62 +1,83 @@
 package aaaStart1COnRemoteComp;
 
-import java.io.IOException;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.Charset;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Единая проверка доступности компьютера по ICMP Ping.
- *
- * Используется как ручной проверкой из интерфейса, так и перед операциями обмена.
+ * Проверка доступности сервера по ICMP.
+ * Шлём 4 пакета с таймаутом 1 с; сервер считается доступным,
+ * если получено не менее 2 ответов (устойчиво к потерям на филиалах).
  */
 public final class ServerAvailabilityChecker {
 
-    private static final int PING_TIMEOUT_MS = 2000;
-    private static final int PROCESS_TIMEOUT_SECONDS = 4;
+    private static final int PING_COUNT      = 4;
+    private static final int PING_TIMEOUT_MS = 1000;
+    private static final int MIN_SUCCESS     = 2;
+    private static final long PROCESS_WAIT_SECONDS = 10;
 
-    private ServerAvailabilityChecker() {
-        // Utility class
-    }
+    private ServerAvailabilityChecker() {}
 
-    /**
-     * Возвращает true только если системная команда Windows ping завершилась
-     * с кодом 0. Вывод команды не анализируется, поэтому метод не зависит
-     * от языка Windows.
-     */
-    public static boolean isAvailable(ServerInfo server) {
-        if (server == null || server.getIp() == null || server.getIp().isBlank()) {
-            return false;
+        // --- Ручная проверка (UI, диалоги, "проверить сейчас") ---
+        /** 4 пакета, порог 2. Для кнопки «Проверить» и разовых действий. */
+        public static boolean isAvailableThorough(ServerInfo server) {
+            return ping(server == null ? null : server.getIp(), 4, 1000, 2);
+        }
+        public static boolean isAvailableThorough(String host) {
+            return ping(host, 4, 1000, 2);
         }
 
-        Process process = null;
+        // --- Быстрая проверка внутри цикла обмена ---
+        /** 1 пакет. Для «мелких» проверок между этапами. */
+        public static boolean isAvailable(ServerInfo server) {
+            return ping(server == null ? null : server.getIp(), 1, 1000, 1);
+        }
+        public static boolean isAvailable(String host) {
+            return ping(host, 1, 1000, 1);
+        }
+
+    /** Считает строки успешного ответа. RU и EN локали. */
+    private static int countReplies(String output) {
+        int ok = 0;
+        for (String line : output.split("\\R")) {
+            String l = line.toLowerCase();
+            if ((l.startsWith("ответ от") || l.startsWith("reply from"))
+                    && l.contains("ttl=")) {
+                ok++;
+            }
+        }
+        return ok;
+    }
+    
+    private static boolean ping(String host, int count, int timeoutMs, int minSuccess) {
+        if (host == null || host.isBlank()) return false;
+
+        Process p = null;
         try {
-            ProcessBuilder builder = new ProcessBuilder(
-                    "ping", "-n", "1", "-w",
-                    String.valueOf(PING_TIMEOUT_MS), server.getIp().trim());
+            p = new ProcessBuilder("ping", "-n", String.valueOf(count),
+                    "-w", String.valueOf(timeoutMs), host)
+                .redirectErrorStream(true).start();
 
-            // Не читаем локализованный текст ping и не допускаем переполнения pipe.
-            builder.redirectOutput(ProcessBuilder.Redirect.DISCARD);
-            builder.redirectError(ProcessBuilder.Redirect.DISCARD);
+            StringBuilder out = new StringBuilder();
+            try (BufferedReader r = new BufferedReader(
+                    new InputStreamReader(p.getInputStream(), Charset.defaultCharset()))) {
+                String line;
+                while ((line = r.readLine()) != null) out.append(line).append('\n');
+            }
 
-            process = builder.start();
-
-            boolean finished = process.waitFor(
-                    PROCESS_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-
-            if (!finished) {
-                process.destroyForcibly();
+            long waitSec = Math.max(3, (long) count * timeoutMs / 1000 + 3);
+            if (!p.waitFor(waitSec, TimeUnit.SECONDS)) {
+                AppLogger.warn("Ping " + host + ": не завершился за " + waitSec + " с");
                 return false;
             }
-
-            return process.exitValue() == 0;
-
-        } catch (IOException e) {
+            if (p.exitValue() == 0) return true;          // все пакеты прошли
+            return countReplies(out.toString()) >= minSuccess;
+        } catch (Exception e) {
+            AppLogger.warn("Ping " + host + " не выполнен: " + e.getMessage());
             return false;
-        } catch (InterruptedException e) {
-            if (process != null) {
-                process.destroyForcibly();
-            }
-            Thread.currentThread().interrupt();
-            return false;
+        } finally {
+            if (p != null && p.isAlive()) p.destroyForcibly();
         }
     }
 }

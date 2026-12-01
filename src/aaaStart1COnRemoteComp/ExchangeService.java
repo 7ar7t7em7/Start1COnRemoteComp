@@ -57,7 +57,7 @@ public class ExchangeService {
             if (isBlank(centralServer.getSmbUser()) || isBlank(centralServer.getSmbPassword())) {
                 return new ExchangeResult(false, "У центрального сервера не заполнены логин/пароль SMB/WMI.");
             }
-            if (!checkServerAvailability(centralServer, "выгрузка из центральной базы")) {
+            if (!checkServerAvailabilityThorough(centralServer, "выгрузка из центральной базы")) {
                 return new ExchangeResult(false, "Выгрузка отменена: центральный компьютер недоступен по Ping.");
             }
 
@@ -205,10 +205,10 @@ public class ExchangeService {
             if (isBlank(peripheralServer.getSmbUser()) || isBlank(peripheralServer.getSmbPassword())) {
                 return new ExchangeResult(false, "У периферийного сервера не заполнены логин/пароль SMB.");
             }
-            if (!checkServerAvailability(peripheralServer, "выгрузка из периферийной базы")) {
+            if (!checkServerAvailabilityThorough(peripheralServer, "выгрузка из периферийной базы")) {
                 return new ExchangeResult(false, "Выгрузка отменена: периферийный компьютер недоступен по Ping.");
             }
-            if (!checkServerAvailability(centralServer, "передача выгруженных данных в центральную базу")) {
+            if (!checkServerAvailabilityFast(centralServer, "передача выгруженных данных в центральную базу")) {
                 return new ExchangeResult(false, "Операция отменена: центральный компьютер недоступен по Ping.");
             }
 
@@ -295,8 +295,8 @@ public class ExchangeService {
 
             // Перед копированием повторно проверяем оба компьютера:
             // за время выгрузки состояние сети могло измениться.
-            if (!checkServerAvailability(peripheralServer, "чтение файла обмена с периферийного компьютера")
-                    || !checkServerAvailability(centralServer, "копирование файла обмена на центральный компьютер")) {
+            if (!checkServerAvailabilityFast(peripheralServer, "чтение файла обмена с периферийного компьютера")
+                    || !checkServerAvailabilityFast(centralServer, "копирование файла обмена на центральный компьютер")) {
                 return new ExchangeResult(false, "Копирование отменено: один из компьютеров недоступен по Ping.");
             }
 
@@ -352,7 +352,7 @@ public class ExchangeService {
         try {
         	AppLogger.milestone(">>> НАЧАЛО ЗАГРУЗКИ В ЦЕНТРАЛЬНУЮ БАЗУ: " + centralServer.getName() + " <<<");
 
-            if (!checkServerAvailability(centralServer, "загрузка в центральную базу")) {
+            if (!checkServerAvailabilityThorough(centralServer, "загрузка в центральную базу")) {
                 return new ExchangeResult(false, "Загрузка отменена: центральный компьютер недоступен по Ping.");
             }
 
@@ -447,7 +447,7 @@ public class ExchangeService {
         long totalCopiedBytes = 0;
 
         // Центральный сервер мог стать недоступен за время выгрузки.
-        if (!checkServerAvailability(centralServer, "чтение файлов обмена с центрального компьютера")) {
+        if (!checkServerAvailabilityFast(centralServer, "чтение файлов обмена с центрального компьютера")) {
             for (ServerInfo peripheral : targets) {
                 ExchangeStateStore.begin(peripheral, ExchangeStage.LOAD_TO_PERIPHERY, operationId);
                 ExchangeStateStore.finish(peripheral, ExchangeStatus.FAILED,
@@ -467,7 +467,7 @@ public class ExchangeService {
 
             // Если конкретная периферия недоступна, пропускаем только её;
             // остальные выбранные базы продолжаем обрабатывать.
-            if (!checkServerAvailability(peripheral, "копирование файла и загрузка в периферийную базу")) {
+            if (!checkServerAvailabilityFast(peripheral, "копирование файла и загрузка в периферийную базу")) {
                 ExchangeStateStore.finish(peripheral, ExchangeStatus.FAILED, "Периферийный компьютер недоступен по Ping", 0, operationId);
                 allSuccess = false;
                 continue;
@@ -509,8 +509,8 @@ public class ExchangeService {
             }
 
             // Повторная проверка непосредственно перед передачей файла.
-            if (!checkServerAvailability(centralServer, "чтение файла " + zipFileName)
-                    || !checkServerAvailability(peripheral, "приём файла " + zipFileName)) {
+            if (!checkServerAvailabilityFast(centralServer, "чтение файла " + zipFileName)
+                    || !checkServerAvailabilityFast(peripheral, "приём файла " + zipFileName)) {
                 ExchangeStateStore.finish(peripheral, ExchangeStatus.FAILED, "Один из компьютеров недоступен по Ping при копировании файла", 0, operationId);
                 allSuccess = false;
                 continue;
@@ -552,7 +552,7 @@ public class ExchangeService {
             AppLogger.milestone(">>> НАЧАЛО ЗАГРУЗКИ В ПЕРИФЕРИЙНУЮ БАЗУ: " + peripheralServer.getName() + " <<<");
             AppLogger.info("==========================================================");
 
-            if (!checkServerAvailability(peripheralServer, "загрузка в периферийную базу")) {
+            if (!checkServerAvailabilityThorough(peripheralServer, "загрузка в периферийную базу")) {
                 return new ExchangeResult(false, "Загрузка отменена: периферийный компьютер недоступен по Ping.");
             }
 
@@ -773,27 +773,33 @@ public class ExchangeService {
         }
     }
 
-    /**
-     * Проверяет доступность сервера перед сетевой операцией.
-     * При неудаче записывает понятное сообщение в лог.
-     */
-    private static boolean checkServerAvailability(ServerInfo server, String operation) {
+    /** «Длинная» проверка — только перед началом крупных этапов обмена. */
+    private static boolean checkServerAvailabilityThorough(ServerInfo server, String operation) {
+        return checkServerAvailability(server, operation,
+                () -> ServerAvailabilityChecker.isAvailableThorough(server));
+    }
+
+    /** «Короткая» — для промежуточных/повторных проверок в цикле. */
+    private static boolean checkServerAvailabilityFast(ServerInfo server, String operation) {
+        return checkServerAvailability(server, operation,
+                () -> ServerAvailabilityChecker.isAvailable(server));
+    }
+
+    private static boolean checkServerAvailability(ServerInfo server, String operation,
+                                                   java.util.function.BooleanSupplier probe) {
         if (server == null || isBlank(server.getIp())) {
             String name = server == null ? "неизвестный сервер" : server.getName();
             AppLogger.error("Невозможно выполнить " + operation
                     + ": у сервера " + name + " не заполнен IP-адрес.");
             return false;
         }
-
         AppLogger.info("Проверяем доступность компьютера " + server.getName()
                 + " (" + server.getIp() + ") перед операцией: " + operation + ".");
-
-        if (!ServerAvailabilityChecker.isAvailable(server)) {
+        if (!probe.getAsBoolean()) {
             AppLogger.error("Компьютер " + server.getName() + " (" + server.getIp()
                     + ") недоступен по Ping. Операция отменена: " + operation + ".");
             return false;
         }
-
         AppLogger.info("Компьютер " + server.getName() + " (" + server.getIp()
                 + ") доступен по Ping.");
         return true;
