@@ -23,6 +23,8 @@ public class RemoteExecutor {
         private final int exitCode;
         private final String output;
         private final String strategy;
+        private long startedAt;
+        private long finishedAt;
 
         public ExecutionResult(String strategy, long pid, String returnValue, int exitCode, String output) {
             this.strategy = strategy;
@@ -41,6 +43,17 @@ public class RemoteExecutor {
             }
         }
 
+        public long getStartedAt()  { return startedAt; }
+        public long getFinishedAt() { return finishedAt; }
+        public int  getExitCode()   { return exitCode; }
+
+        public ExecutionResult withTimes(long startedAt, long finishedAt) {
+            ExecutionResult r = new ExecutionResult(strategy, pid, returnValue, exitCode, output);
+            r.startedAt = startedAt;
+            r.finishedAt = finishedAt;
+            return r;
+        }
+        
         public boolean isSuccess() {
             if ("WMI".equals(strategy)) return pid > 0 && "0".equals(returnValue);
             return exitCode == 0;
@@ -51,11 +64,11 @@ public class RemoteExecutor {
      * Запускает BAT-файл на удалённом сервере.
      */
     public static ExecutionResult execute(ServerInfo server, String remoteBatPath) throws Exception {
-        if (server.isUsePsExec()) {
-            return executeViaPsExec(server, remoteBatPath);
-        } else {
-            return executeViaWmi(server, remoteBatPath);
-        }
+        long t0 = System.currentTimeMillis();
+        ExecutionResult r = server.isUsePsExec()
+                ? executeViaPsExec(server, remoteBatPath)
+                : executeViaWmi(server, remoteBatPath);
+        return r.withTimes(t0, System.currentTimeMillis());
     }
 
     private static ExecutionResult executeViaPsExec(ServerInfo server, String remoteBatPath) throws Exception {

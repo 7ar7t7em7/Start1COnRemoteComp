@@ -86,7 +86,7 @@ public class LogMonitor {
 					continue;
 				}
 
-				String logContent = transfer.readFile(remoteShare, logFileName, "Cp866");
+                String logContent = transfer.readFile(remoteShare, logFileName, "windows-1251");	
 
 				int successCount = countOccurrences(logContent, "DistUplSuc")
 						+ countOccurrences(logContent, "DistDnldSuc");
@@ -112,6 +112,8 @@ public class LogMonitor {
 				        downloadedFile = new File(localPath);
 
 				        AppLogger.info("Лог-файл с ошибкой сохранен: " + localPath);
+		                AppLogger.error(LogTimeline.parse(downloadedFile,
+		                        java.nio.charset.Charset.forName("windows-1251")).toString());
 
 				    } catch (Exception e) {
 				        AppLogger.error("Не удалось скачать лог с ошибкой: "
@@ -167,6 +169,8 @@ public class LogMonitor {
 			long sizeInKb = sizeInBytes / 1024;
 
 			AppLogger.info("Лог-файл 1С скачан с сервера: " + localPath + " (Размер: " + sizeInKb + " КБ)");
+            LogTimeline lt = LogTimeline.parse(downloadedFile, java.nio.charset.Charset.forName("windows-1251"));
+            AppLogger.milestone(lt.toString());
 			return new LogResult(downloadedFile, true, null, false);
 		} catch (Exception e) {
 			AppLogger.error("Не удалось скачать лог: " + e.getMessage());
