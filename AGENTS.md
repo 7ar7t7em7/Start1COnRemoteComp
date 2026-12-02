@@ -23,11 +23,20 @@
 javac -encoding UTF-8 -cp "libs\*;C:\Program Files\Java\javafx-sdk-25.0.2\lib\*" -d build-check src\aaaStart1COnRemoteComp\*.java
 ```
 - Исходники в UTF-8; русские строки в интерфейсе и логах сохранять.
-- Запуск в Eclipse: Main class `aaaStart1COnRemoteComp.Launcher`
-  (VM-аргументы не нужны). Альтернатива — `MainApp` с аргументами
-  `--module-path "C:\Program Files\Java\javafx-sdk-25.0.2\lib" --add-modules javafx.controls,javafx.fxml`.
 - Ручное тестирование GUI выполняет пользователь; агент отвечает за сборку
   и проверку логики.
+
+## Запуск в Eclipse
+Основной способ — Main class `aaaStart1COnRemoteComp.MainApp` с VM-аргументами:
+```
+--module-path "C:\Program Files\Java\javafx-sdk-25.0.2\lib" --add-modules javafx.controls,javafx.fxml --enable-native-access=javafx.graphics
+```
+Готовая общая конфигурация лежит в корне проекта: `aaaStart1COnRemoteComp.launch`
+(появляется в Run Configurations → Java Application после Refresh проекта).
+
+Запасной способ без VM-аргументов — Main class `aaaStart1COnRemoteComp.Launcher`.
+При нём JavaFX грузится из classpath, и JVM печатает предупреждения
+про unnamed module и restricted native access; на работу это не влияет.
 
 ## Стиль
 - Минимальные диффы: не переформатировать код вне задачи.
