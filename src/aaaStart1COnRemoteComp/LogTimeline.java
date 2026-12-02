@@ -24,6 +24,7 @@ public class LogTimeline {
 
     /**
      * Разбирает лог 1С. Кодировка лога — windows-1251 (не Cp866!).
+     * Формат строки: дата;время;пользователь;?;Distr;событие;код;статус;объект;текст;
      */
     public static LogTimeline parse(File log, Charset charset) {
         LogTimeline t = new LogTimeline();
@@ -43,7 +44,9 @@ public class LogTimeline {
                         if (t.firstDataAt.isEmpty()) t.firstDataAt = at;
                         t.lastDataAt = at;
                         t.statusCount++;
-                        if (f.length > 7 && !f[7].isBlank()) t.lastObject = f[7];
+                        // f[7] — слово-статус ("Новый"/"Изменен"), f[8] — идентификатор объекта
+                        int objIdx = (f.length > 8) ? 8 : 7;
+                        if (!f[objIdx].isBlank()) t.lastObject = f[objIdx];
                     }
                     default -> { }
                 }
