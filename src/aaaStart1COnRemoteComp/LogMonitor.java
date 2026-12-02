@@ -90,7 +90,7 @@ public class LogMonitor {
 				}
 
 				// ЧИТАЕМ ТОЛЬКО ХВОСТ ФАЙЛА
-				String logTail = transfer.readFileTail(remoteShare, logFileName, TAIL_SIZE_BYTES, "Cp866");
+				String logTail = transfer.readFileTail(remoteShare, logFileName, TAIL_SIZE_BYTES, "windows-1251");
 
 				// Считаем маркеры ТОЛЬКО в хвосте
 				int successCount = countOccurrences(logTail, "DistUplSuc")
@@ -104,6 +104,15 @@ public class LogMonitor {
 				    AppLogger.info("В хвосте лога найден маркер ошибки. Скачиваем лог для анализа...");
 				    File downloadedFile = downloadLog(transfer, remoteShare, logFileName);
 
+				    if (downloadedFile != null) {
+				        try {
+				            AppLogger.error(LogTimeline.parse(downloadedFile,
+				                    java.nio.charset.Charset.forName("windows-1251")).toString());
+				        } catch (Exception e) {
+				            AppLogger.error("Не удалось разобрать таймлайн лога: " + e.getMessage());
+				        }
+				    }
+				    // Проверяем конкретную причину ошибки
 				    String fatalError = extractFatalUploadError(logTail);
 				    if (fatalError != null) {
 				        AppLogger.error(fatalError);
@@ -127,6 +136,12 @@ public class LogMonitor {
 		if (downloadedFile != null) {
 		    long sizeInKb = downloadedFile.length() / 1024;
 		    AppLogger.info("Лог-файл 1С скачан с сервера: " + downloadedFile.getAbsolutePath() + " (Размер: " + sizeInKb + " КБ)");
+		    try {
+		        LogTimeline lt = LogTimeline.parse(downloadedFile, java.nio.charset.Charset.forName("windows-1251"));
+		        AppLogger.milestone(lt.toString());
+		    } catch (Exception e) {
+		        AppLogger.error("Не удалось разобрать таймлайн лога: " + e.getMessage());
+		    }
 		    return new LogResult(downloadedFile, true, null, false);
 		} else {
 		    return new LogResult(null, false, "Не удалось скачать лог", false);

@@ -80,7 +80,6 @@ public class MainController {
                 copyToClipboard(sb.toString().trim());
             }
         });
-
         // Пункт 3: Копировать весь лог
         MenuItem copyAllItem = new MenuItem("Копировать весь лог");
         copyAllItem.setOnAction(e -> {

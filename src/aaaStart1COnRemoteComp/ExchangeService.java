@@ -38,6 +38,7 @@ public class ExchangeService {
         String mainOpId = "UC-" + (System.currentTimeMillis() % 100000);
         AppLogger.pushOperationId(mainOpId);
         AppLogger.setContextDbSign(centralServer.getDbSign() != null ? centralServer.getDbSign().trim() : "");
+        StageTimer st = new StageTimer("выгрузка из центра " + centralServer.getName());
 
         try {
             for (ServerInfo target : targets) {
@@ -60,6 +61,7 @@ public class ExchangeService {
             if (!checkServerAvailabilityThorough(centralServer, "выгрузка из центральной базы")) {
                 return new ExchangeResult(false, "Выгрузка отменена: центральный компьютер недоступен по Ping.");
             }
+            st.mark("ping центра");
 
             // Собираем DBSIGN
             StringBuilder writeTo = new StringBuilder();
@@ -81,13 +83,13 @@ public class ExchangeService {
 
             SmbFileTransfer transfer = new SmbFileTransfer(centralServer.getIp(),
                     centralServer.getSmbUser(), centralServer.getSmbPassword());
-            
+
             // ПРОВЕРКА НАЛИЧИЯ ШАРЫ
             if (!transfer.shareExists("ae$")) {
                 AppLogger.error("На сервере " + centralServer.getIp() + " не найдена шара 'ae$'.");
                 return new ExchangeResult(false, "Не найдена шара 'ae$' на сервере " + centralServer.getName());
             }
-            
+
             transfer.mkdir(remoteShare, "Log");
 
             String batContent = createUnloadBatContent(centralServer);
@@ -102,6 +104,7 @@ public class ExchangeService {
 
             transfer.uploadBytes(batContent.getBytes(Charset.forName("Cp1251")), remoteShare, "unload.bat");
             transfer.uploadBytes(prmContent.getBytes(Charset.forName("Cp1251")), remoteShare, "aeparams.prm");
+            st.mark("bat+prm");
             AppLogger.info("unload.bat и aeparams.prm загружены на сервер. Повторные попытки будут использовать эти же файлы.");
 
             for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
@@ -125,6 +128,8 @@ public class ExchangeService {
 
                 RemoteExecutor.ExecutionResult execResult = RemoteExecutor.execute(centralServer, "c:\\\\ae\\\\unload.bat");
                 AppLogger.info("Результат запуска BAT: " + execResult.getShortString());
+                markProcess(st, execResult);
+                st.mark("ожидание лога");
 
                 boolean logStarted = LogMonitor.waitForLogCreation(transfer, logShare, logFileName, 15);
                 if (!logStarted) {
@@ -142,6 +147,7 @@ public class ExchangeService {
                 if (logResult.isSuccess()) {
                     AppLogger.info("Выгрузка успешно завершена с попытки " + attempt);
                     localLog = logResult.getLocalFile();
+                    st.mark("лог скачан");
                     break;
                 }
 
@@ -166,6 +172,7 @@ public class ExchangeService {
 
             // Копируем файлы на периферию
             boolean allSuccess = copyAndLoadToPeripherals(centralServer, targets, mainOpId);
+            st.mark("копирование и загрузка выполнены");
             if (allSuccess) {
                 return new ExchangeResult(true, "УСПЕШНОЕ ЗАВЕРШЕНИЕ ПРОЦЕССА ВЫГРУЗКИ ИЗ ЦЕНТРА И ЗАГРУЗКИ В ПЕРИФЕРИЮ");
             } else {
@@ -176,6 +183,7 @@ public class ExchangeService {
             AppLogger.error("КРИТИЧЕСКАЯ ОШИБКА В ПРОЦЕССЕ ВЫГРУЗКИ: " + e.getMessage());
             return new ExchangeResult(false, "Критическая ошибка: " + e.getMessage());
         } finally {
+            AppLogger.info(st.summary());
             for (ServerInfo target : targets) {
                 ExchangeStateStore.failIfRunning(target, "Выгрузка из центральной базы не завершена; подробности в журнале приложения", mainOpId);
             }
@@ -191,6 +199,7 @@ public class ExchangeService {
         String mainOpId = "UP-" + (System.currentTimeMillis() % 100000);
         AppLogger.pushOperationId(mainOpId);
         AppLogger.setContextDbSign(peripheralServer.getDbSign() != null ? peripheralServer.getDbSign().trim() : "");
+        StageTimer st = new StageTimer("выгрузка из периферии " + peripheralServer.getName());
 
         try {
             ExchangeStateStore.begin(peripheralServer, ExchangeStage.UNLOAD_FROM_PERIPHERY, mainOpId);
@@ -208,22 +217,24 @@ public class ExchangeService {
             if (!checkServerAvailabilityThorough(peripheralServer, "выгрузка из периферийной базы")) {
                 return new ExchangeResult(false, "Выгрузка отменена: периферийный компьютер недоступен по Ping.");
             }
+            st.mark("ping периферии");
             if (!checkServerAvailabilityFast(centralServer, "передача выгруженных данных в центральную базу")) {
                 return new ExchangeResult(false, "Операция отменена: центральный компьютер недоступен по Ping.");
             }
+            st.mark("ping центра");
 
             String remoteShare = "smb://" + peripheralServer.getIp() + "/ae$/";
             String logShare = remoteShare + "Log/";
 
             SmbFileTransfer transfer = new SmbFileTransfer(peripheralServer.getIp(),
                     peripheralServer.getSmbUser(), peripheralServer.getSmbPassword());
-            
+
             // ПРОВЕРКА НАЛИЧИЯ ШАРЫ
             if (!transfer.shareExists("ae$")) {
                 AppLogger.error("На сервере " + peripheralServer.getIp() + " не найдена шара 'ae$'.");
                 return new ExchangeResult(false, "Не найдена шара 'ae$' на сервере " + peripheralServer.getName());
             }
-            
+
             transfer.mkdir(remoteShare, "Log");
 
             String logFileName = generateLogFileName(
@@ -236,6 +247,7 @@ public class ExchangeService {
             // Загружаем BAT и PRM один раз. Все повторные запуски используют их же.
             transfer.uploadBytes(prmContent.getBytes(Charset.forName("Cp1251")), remoteShare, "aeparams.prm");
             transfer.uploadBytes(batContent.getBytes(Charset.forName("Cp866")), remoteShare, "unload.bat");
+            st.mark("bat+prm");
             AppLogger.info("unload.bat и aeparams.prm загружены на периферию. Повторные попытки будут использовать эти же файлы.");
 
             LogMonitor.LogResult successfulLogResult = null;
@@ -259,6 +271,8 @@ public class ExchangeService {
 
                 RemoteExecutor.ExecutionResult execResult = RemoteExecutor.execute(peripheralServer, "c:\\\\ae\\\\unload.bat");
                 AppLogger.info("Результат запуска BAT: " + execResult.getShortString());
+                markProcess(st, execResult);
+                st.mark("ожидание лога");
 
                 boolean logStarted = LogMonitor.waitForLogCreation(transfer, logShare, logFileName, 15);
                 if (!logStarted) {
@@ -274,6 +288,7 @@ public class ExchangeService {
                 LogMonitor.LogResult logResult = LogMonitor.waitAndDownload(transfer, logShare, logFileName, 1);
                 if (logResult.isSuccess()) {
                     successfulLogResult = logResult;
+                    st.mark("лог скачан");
                     AppLogger.milestone("Выгрузка на периферии завершена успешно с попытки " + attempt + ".");
                     break;
                 }
@@ -299,10 +314,12 @@ public class ExchangeService {
                     || !checkServerAvailabilityFast(centralServer, "копирование файла обмена на центральный компьютер")) {
                 return new ExchangeResult(false, "Копирование отменено: один из компьютеров недоступен по Ping.");
             }
+            st.mark("ping перед копированием");
 
             // Только если выгрузка прошла успешно, копируем файл
             String fileName = peripheralServer.getDbSign().trim() + "1.zip";
             long copiedBytes = copyExchangeFile(peripheralServer, centralServer, fileName, "PC");
+            st.mark("файл скопирован");
 
             boolean allSuccess = (copiedBytes > 0);
             if (copiedBytes > 0) {
@@ -313,6 +330,7 @@ public class ExchangeService {
 
                 ExchangeStateStore.begin(peripheralServer, ExchangeStage.LOAD_TO_CENTER, mainOpId);
                 ExchangeResult loadResult = loadToCenter(centralServer, peripheralServer, mainOpId);
+                st.mark("загрузка в центр завершена");
                 ExchangeStateStore.finish(peripheralServer, loadResult.isSuccess() ? ExchangeStatus.SUCCESS : ExchangeStatus.FAILED,
                         loadResult.getMessage(), 0, mainOpId);
                 allSuccess = loadResult.isSuccess();
@@ -331,6 +349,7 @@ public class ExchangeService {
             AppLogger.error("КРИТИЧЕСКАЯ ОШИБКА: " + e.getMessage());
             return new ExchangeResult(false, "Критическая ошибка: " + e.getMessage());
         } finally {
+            AppLogger.info(st.summary());
             ExchangeStateStore.failIfRunning(peripheralServer, "Выгрузка из периферийной базы не завершена; подробности в журнале приложения", mainOpId);
             AppLogger.popOperationId();
             AppLogger.clearContextDbSign();
@@ -344,17 +363,19 @@ public class ExchangeService {
     private static ExchangeResult loadToCenter(ServerInfo centralServer, ServerInfo peripheralServer, String operationId) {
         String subOpId = "DC-" + (System.currentTimeMillis() % 1000);
         AppLogger.pushOperationId(subOpId);
-        
+
         // Меняем контекст на центральную базу (для лога)
         String previousContext = AppLogger.getContextDbSign();
         AppLogger.setContextDbSign(centralServer.getDbSign() != null ? centralServer.getDbSign().trim() : "");
+        StageTimer st = new StageTimer("загрузка в центр " + centralServer.getName());
 
         try {
-        	AppLogger.milestone(">>> НАЧАЛО ЗАГРУЗКИ В ЦЕНТРАЛЬНУЮ БАЗУ: " + centralServer.getName() + " <<<");
+            AppLogger.milestone(">>> НАЧАЛО ЗАГРУЗКИ В ЦЕНТРАЛЬНУЮ БАЗУ: " + centralServer.getName() + " <<<");
 
             if (!checkServerAvailabilityThorough(centralServer, "загрузка в центральную базу")) {
                 return new ExchangeResult(false, "Загрузка отменена: центральный компьютер недоступен по Ping.");
             }
+            st.mark("ping");
 
             String remoteShare = "smb://" + centralServer.getIp() + "/ae$/";
             String logShare = remoteShare + "Log/";
@@ -375,6 +396,7 @@ public class ExchangeService {
 
             transfer.uploadBytes(batContent.getBytes(Charset.forName("Cp1251")), remoteShare, "unload.bat");
             transfer.uploadBytes(prmContent.getBytes(Charset.forName("Cp1251")), remoteShare, "aeparams.prm");
+            st.mark("bat+prm");
             AppLogger.info("unload.bat и aeparams.prm загружены на центральный сервер. Повторные попытки будут использовать эти же файлы.");
 
             for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
@@ -397,6 +419,8 @@ public class ExchangeService {
 
                 RemoteExecutor.ExecutionResult execResult = RemoteExecutor.execute(centralServer, "c:\\\\ae\\\\unload.bat");
                 AppLogger.info("Результат запуска BAT: " + execResult.getShortString());
+                markProcess(st, execResult);
+                st.mark("ожидание лога");
 
                 boolean logStarted = LogMonitor.waitForLogCreation(transfer, logShare, logFileName, 60);
                 if (!logStarted) {
@@ -408,6 +432,7 @@ public class ExchangeService {
 
                 LogMonitor.LogResult logResult = LogMonitor.waitAndDownload(transfer, logShare, logFileName, 1);
                 if (logResult.isSuccess()) {
+                    st.mark("лог скачан");
                     AppLogger.milestone(">>> ЗАГРУЗКА В ЦЕНТР УСПЕШНО ЗАВЕРШЕНА <<<");
                     return new ExchangeResult(true, "Загрузка в центр завершена успешно");
                 } else {
@@ -424,6 +449,7 @@ public class ExchangeService {
             AppLogger.error("Ошибка при загрузке в центр: " + e.getMessage());
             return new ExchangeResult(false, "Ошибка: " + e.getMessage());
         } finally {
+            AppLogger.info(st.summary());
             AppLogger.popOperationId();
             AppLogger.setContextDbSign(previousContext);
         }
@@ -538,14 +564,15 @@ public class ExchangeService {
 
         return allSuccess;
     }
-    
+
     private static ExchangeResult loadToPeriphery(ServerInfo peripheralServer, ServerInfo centralServer, String operationId) {
         String subOpId = "DP-" + (System.currentTimeMillis() % 1000);
         AppLogger.pushOperationId(subOpId);
-        
+
         // Меняем контекст на периферийную базу
         String previousContext = AppLogger.getContextDbSign();
         AppLogger.setContextDbSign(peripheralServer.getDbSign() != null ? peripheralServer.getDbSign().trim() : "");
+        StageTimer st = new StageTimer("загрузка в периферию " + peripheralServer.getName());
 
         try {
             AppLogger.info("==========================================================");
@@ -555,6 +582,7 @@ public class ExchangeService {
             if (!checkServerAvailabilityThorough(peripheralServer, "загрузка в периферийную базу")) {
                 return new ExchangeResult(false, "Загрузка отменена: периферийный компьютер недоступен по Ping.");
             }
+            st.mark("ping");
 
             if (isBlank(peripheralServer.getProgram1CPath()) || isBlank(peripheralServer.getDatabasePath())) {
                 return new ExchangeResult(false, "У периферийного сервера не заполнены пути к 1С или базе.");
@@ -579,15 +607,18 @@ public class ExchangeService {
                 String logFileName = generateLogFileName(fromSign, toSign);
 
                 String prmContent = createPeripheryLoadPrmContent(logFileName, centralServer.getDbSign().trim());
-                
+
                 // Загружаем файлы разом
                 transfer.uploadBytes(batContent.getBytes(Charset.forName("Cp1251")), remoteShare, "unload.bat");
                 transfer.uploadBytes(prmContent.getBytes(Charset.forName("Cp1251")), remoteShare, "aeparams.prm");
-                
+                st.mark("bat+prm");
+
                 AppLogger.info("Загружены unload.bat и aeparams.prm; Попытка загрузки " + attempt + " из " + MAX_RETRIES);
 
                 RemoteExecutor.ExecutionResult execResult = RemoteExecutor.execute(peripheralServer, "c:\\ae\\unload.bat");
                 AppLogger.info("Результат запуска BAT: " + execResult.getShortString());
+                markProcess(st, execResult);
+                st.mark("ожидание лога");
 
                 boolean logStarted = LogMonitor.waitForLogCreation(transfer, logShare, logFileName, 10);
                 if (!logStarted) {
@@ -603,6 +634,7 @@ public class ExchangeService {
                 LogMonitor.LogResult logResult = LogMonitor.waitAndDownload(transfer, logShare, logFileName, 1);
 
                 if (logResult.isSuccess()) {
+                    st.mark("лог скачан");
                     AppLogger.milestone(">>> ЗАГРУЗКА НА " + peripheralServer.getName() + " УСПЕШНО ЗАВЕРШЕНА <<<");
                     return new ExchangeResult(true, "Загрузка на периферию завершена успешно");
                 } else {
@@ -620,8 +652,22 @@ public class ExchangeService {
             AppLogger.error(">>> ОШИБКА ЗАГРУЗКИ НА " + peripheralServer.getName() + ": " + e.getMessage() + " <<<");
             return new ExchangeResult(false, "Ошибка: " + e.getMessage());
         } finally {
+            AppLogger.info(st.summary());
             AppLogger.popOperationId();
             AppLogger.setContextDbSign(previousContext);
+        }
+    }
+
+    /**
+     * Проставляет метки запуска/возврата процесса и пишет его длительность.
+     * Для WMI startedAt/finishedAt почти совпадают — там основное время берётся из лога 1С.
+     */
+    private static void markProcess(StageTimer st, RemoteExecutor.ExecutionResult exec) {
+        st.markAt("процесс запущен", exec.getStartedAt());
+        st.markAt("процесс завершён", exec.getFinishedAt());
+        if (exec.getFinishedAt() > exec.getStartedAt()) {
+            AppLogger.info("Процесс работал " + (exec.getFinishedAt() - exec.getStartedAt())
+                    + " мс, exit=" + exec.getExitCode());
         }
     }
 
