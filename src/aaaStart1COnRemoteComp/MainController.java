@@ -682,11 +682,17 @@ public class MainController {
         Task<Void> unloadTask = new Task<>() {
             @Override
             protected Void call() {
+                // Обнуляем реестр этапов: сводка будет только по этой операции
+                StageTimer.resetRegistry();
+
                 ExchangeService.ExchangeResult result = ExchangeService.unloadFromCentral(centralServer, selected);
                 if (!result.isSuccess()) {
                     // Убрали showWarning, просто дублируем ошибку в лог (если она не была залогирована)
                     //AppLogger.error("Процесс завершен с ошибкой: " + result.getMessage());
                 }
+
+                // Итоговая сводка по этапам в порядке нумерации
+                StageTimer.reportAll("СВОДКА ПО ВЫГРУЗКЕ ИЗ ЦЕНТРА: " + centralServer.getName());
                 return null;
             }
         };
@@ -724,11 +730,18 @@ public class MainController {
         Task<Void> unloadTask = new Task<>() {
             @Override
             protected Void call() {
+                // Обнуляем реестр этапов: сводка будет только по этой операции
+                StageTimer.resetRegistry();
+
                 // Вызываем метод для выгрузки ИЗ ПЕРИФЕРИИ, передавая центральную базу
                 ExchangeService.ExchangeResult result = ExchangeService.unloadFromPeriphery(peripheralServer, finalCentral);
                 if (!result.isSuccess()) {
                     AppLogger.error("Процесс завершен с ошибкой: " + result.getMessage());
                 }
+
+                // Итоговая сводка по этапам в порядке нумерации
+                StageTimer.reportAll("СВОДКА ПО ВЫГРУЗКЕ ИЗ ПЕРИФЕРИИ И ЗАГРУЗКЕ В ЦЕНТР: "
+                        + peripheralServer.getName());
                 return null;
             }
         };
@@ -872,6 +885,9 @@ public class MainController {
         Task<Void> fullExchangeTask = new Task<>() {
             @Override
             protected Void call() {
+                // Обнуляем реестр этапов: сводка будет только по этому полному обмену
+                StageTimer.resetRegistry();
+
                 AppLogger.info("==========================================================");
                 AppLogger.milestone("НАЧАЛО ПОЛНОГО ОБМЕНА ДЛЯ: " + peripheralServer.getName());
                 AppLogger.info("==========================================================");
@@ -885,6 +901,8 @@ public class MainController {
                 
                 if (!step1.isSuccess()) {
                     AppLogger.error("Полный обмен прерван на этапе 1-2: " + step1.getMessage());
+                    StageTimer.reportAll("СВОДКА ПОЛНОГО ОБМЕНА (прерван на этапе 1-2): "
+                            + peripheralServer.getName());
                     return null;
                 }
 
@@ -900,7 +918,9 @@ public class MainController {
                 } else {
                     AppLogger.milestone("ПОЛНЫЙ ОБМЕН ДЛЯ " + peripheralServer.getName() + " УСПЕШНО ЗАВЕРШЕН.");
                 }
-                
+
+                // Итоговая сводка по этапам в порядке нумерации
+                StageTimer.reportAll("СВОДКА ПОЛНОГО ОБМЕНА: " + peripheralServer.getName());
                 return null;
             }
         };
