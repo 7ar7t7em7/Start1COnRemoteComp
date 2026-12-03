@@ -4,7 +4,11 @@
 
 # Build output
 /build/
+/build-check/
 /target/
+
+# Результаты сухого прогона расписания
+/LogForDryTest/
 
 # Temporary and backup files
 *.tmp
