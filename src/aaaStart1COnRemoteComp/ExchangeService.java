@@ -5,6 +5,7 @@ import java.nio.charset.Charset;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Выполняет обмен данными между центральными и периферийными серверами 1С.
@@ -14,6 +15,14 @@ public class ExchangeService {
     private static final int MAX_RETRIES = 3;
     private static final int COPY_POLL_SECONDS = 15;
     private static final int COPY_POLL_INTERVAL_MS = 1000;
+
+    /** Один обмен за раз: не даём ручному и автообмену пересечься. */
+    private static final AtomicBoolean BUSY = new AtomicBoolean(false);
+
+    /** true — прямо сейчас выполняется обмен (ручной или авто). */
+    public static boolean isBusy() {
+        return BUSY.get();
+    }
 
     /**
      * Результат операции обмена.
@@ -32,9 +41,49 @@ public class ExchangeService {
     }
 
     /**
+     * Полный обмен одной периферийной базы: выгрузка ЦБ → загрузка ПБ →
+     * выгрузка ПБ → загрузка ЦБ. Держит общую блокировку весь цикл, поэтому
+     * ручной и автообмен не могут перемешаться между этапами.
+     */
+    public static ExchangeResult fullExchange(ServerInfo peripheralServer, ServerInfo centralServer) {
+        if (!BUSY.compareAndSet(false, true)) {
+            AppLogger.warn("Обмен не запущен: уже выполняется другой обмен (ручной или авто).");
+            return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
+        }
+        try {
+            ExchangeResult step1 = unloadFromCentralLocked(centralServer, List.of(peripheralServer));
+            if (!step1.isSuccess()) {
+                return step1;
+            }
+            try {
+                Thread.sleep(2000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return new ExchangeResult(false, "Полный обмен прерван.");
+            }
+            return unloadFromPeripheryLocked(peripheralServer, centralServer);
+        } finally {
+            BUSY.set(false);
+        }
+    }
+
+    /**
      * Выполняет выгрузку из центральной базы и загрузку в периферийные.
+     * Один обмен за раз: если уже идёт другой, возвращает ошибку.
      */
     public static ExchangeResult unloadFromCentral(ServerInfo centralServer, List<ServerInfo> targets) {
+        if (!BUSY.compareAndSet(false, true)) {
+            AppLogger.warn("Обмен не запущен: уже выполняется другой обмен (ручной или авто).");
+            return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
+        }
+        try {
+            return unloadFromCentralLocked(centralServer, targets);
+        } finally {
+            BUSY.set(false);
+        }
+    }
+
+    private static ExchangeResult unloadFromCentralLocked(ServerInfo centralServer, List<ServerInfo> targets) {
         String mainOpId = "UC-" + (System.currentTimeMillis() % 100000);
         AppLogger.pushOperationId(mainOpId);
         AppLogger.setContextDbSign(centralServer.getDbSign() != null ? centralServer.getDbSign().trim() : "");
@@ -194,8 +243,21 @@ public class ExchangeService {
 
     /**
      * Выполняет выгрузку из периферийной базы и загрузку в центральную.
+     * Один обмен за раз: если уже идёт другой, возвращает ошибку.
      */
     public static ExchangeResult unloadFromPeriphery(ServerInfo peripheralServer, ServerInfo centralServer) {
+        if (!BUSY.compareAndSet(false, true)) {
+            AppLogger.warn("Обмен не запущен: уже выполняется другой обмен (ручной или авто).");
+            return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
+        }
+        try {
+            return unloadFromPeripheryLocked(peripheralServer, centralServer);
+        } finally {
+            BUSY.set(false);
+        }
+    }
+
+    private static ExchangeResult unloadFromPeripheryLocked(ServerInfo peripheralServer, ServerInfo centralServer) {
         String mainOpId = "UP-" + (System.currentTimeMillis() % 100000);
         AppLogger.pushOperationId(mainOpId);
         AppLogger.setContextDbSign(peripheralServer.getDbSign() != null ? peripheralServer.getDbSign().trim() : "");

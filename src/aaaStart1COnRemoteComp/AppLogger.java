@@ -112,7 +112,8 @@ public class AppLogger {
 		log(Level.INFO, message, true);
 	}
 
-	public static void log(Level level, String message, boolean isMilestone) {
+	/** Синхронизирован: пишет и UI-поток, и фоновые потоки обмена/автообмена. */
+	public static synchronized void log(Level level, String message, boolean isMilestone) {
 		String time = TIME_FORMAT.format(new Date());
 		String dbSign = contextDbSign.get();
 		String prefix = "[" + time + "] " + getCurrentOpIdPrefix();

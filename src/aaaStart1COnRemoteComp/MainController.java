@@ -43,6 +43,7 @@ public class MainController {
     private final ObservableList<ServerInfo> servers = FXCollections.observableArrayList();
     private ComboBox<String> logFilterBox;
     private CheckBox milestoneOnlyCheckbox;
+    private AutoExchangeManager autoExchange;
 
     // Копия последнего применённого фильтра (база), чтобы переустановить его после пополнения списка
     private String currentLogFilterName;
@@ -229,6 +230,23 @@ public class MainController {
                 }
             });
 
+            // Автообмен для выбранной периферийной базы (галочка)
+            CheckMenuItem autoExchangeItem = new CheckMenuItem("Автообмен");
+            autoExchangeItem.setOnAction(e -> {
+                ServerInfo s = row.getItem();
+                if (s == null || s.isCentral() || autoExchange == null) return;
+                autoExchange.setEnabled(s, autoExchangeItem.isSelected());
+                treeTableView.refresh();
+            });
+
+            // Безопасная остановка автообмена сразу для всех ПБ
+            MenuItem stopAutoExchangeItem = new MenuItem("Остановить автообмен (все ПБ)");
+            stopAutoExchangeItem.setOnAction(e -> {
+                if (autoExchange == null) return;
+                autoExchange.disableAll();
+                treeTableView.refresh();
+            });
+
             MenuItem editItem = new MenuItem("Редактировать");
             editItem.setOnAction(e -> {
                 ServerInfo s = row.getItem();
@@ -241,8 +259,21 @@ public class MainController {
                 if (s != null) onPingServer(s);
             });
 
-            ContextMenu menu = new ContextMenu(exchangeItem, fullExchangeItem, new SeparatorMenuItem(), pingItem, editItem);
+            ContextMenu menu = new ContextMenu(exchangeItem, fullExchangeItem, autoExchangeItem,
+                    stopAutoExchangeItem, new SeparatorMenuItem(), pingItem, editItem);
             row.setContextMenu(menu);
+
+            // Перед показом меню освежаем галочку и видимость пунктов:
+            // состояние могло измениться из другой строки или планировщиком.
+            menu.setOnShowing(e -> {
+                ServerInfo current = row.getItem();
+                boolean periphery = current != null && !current.isCentral();
+                autoExchangeItem.setVisible(periphery);
+                autoExchangeItem.setSelected(periphery
+                        && autoExchange != null && autoExchange.isEnabled(current));
+                stopAutoExchangeItem.setVisible(current != null && current.isCentral()
+                        && autoExchange != null && autoExchange.hasEnabled());
+            });
 
             // Строки переиспользуются, поэтому подпись пункта обмена
             // обновляем при смене элемента в строке
@@ -256,6 +287,15 @@ public class MainController {
                     
                     // Показываем "Полный обмен" только для периферийных баз
                     fullExchangeItem.setVisible(!s.isCentral());
+
+                    // "Автообмен" — только для периферии, с текущим состоянием галочки
+                    autoExchangeItem.setVisible(!s.isCentral());
+                    autoExchangeItem.setSelected(!s.isCentral()
+                            && autoExchange != null && autoExchange.isEnabled(s));
+
+                    // Остановить автообмен можно с центральной строки, если что-то включено
+                    stopAutoExchangeItem.setVisible(s.isCentral()
+                            && autoExchange != null && autoExchange.hasEnabled());
                     
                     row.setContextMenu(menu);
                 }
@@ -286,7 +326,12 @@ public class MainController {
         // ==== Загружаем данные ====
         try {
             servers.addAll(ServerStorage.load());
+            autoExchange = new AutoExchangeManager(
+                    () -> javafx.application.Platform.runLater(treeTableView::refresh));
+            autoExchange.updateServers(servers);
+            autoExchange.load();
             rebuildTree();
+            autoExchange.start();
         } catch (IOException e) {
             showWarning("Не удалось загрузить список серверов:\n" + e.getMessage());
         }
@@ -439,6 +484,10 @@ public class MainController {
                 TreeItem<ServerInfo> orphan = new TreeItem<>(s);
                 root.getChildren().add(orphan);
             }
+        }
+
+        if (autoExchange != null) {
+            autoExchange.updateServers(new ArrayList<>(servers));
         }
     }
 
@@ -801,8 +850,11 @@ public class MainController {
      */
     private String formatExchangeState(ServerInfo server) {
         if (server == null || server.isCentral()) return "";
+        boolean auto = autoExchange != null && autoExchange.isEnabled(server);
         ExchangeState state = ExchangeStateStore.get(server);
-        if (state == null || state.getStage() == null || state.getStatus() == null) return "";
+        if (state == null || state.getStage() == null || state.getStatus() == null) {
+            return auto ? "авто • ожидание обмена" : "";
+        }
         String status;
         switch (state.getStatus()) {
             case RUNNING: status = "выполняется"; break;
@@ -818,7 +870,8 @@ public class MainController {
         String message = state.getMessage() == null ? "" : state.getMessage().replaceAll("[\\r\\n]+", " ").trim();
         if (state.getStatus() == ExchangeStatus.RUNNING || "Выполняется".equalsIgnoreCase(message)) message = "";
         if (message.length() > 65) message = message.substring(0, 62) + "...";
-        return state.getStage().getTitle() + " • " + status + (time.isBlank() ? "" : " • " + time)
+        return (auto ? "авто • " : "") + state.getStage().getTitle() + " • " + status
+                + (time.isBlank() ? "" : " • " + time)
                 + (message.isBlank() ? "" : " • " + message);
     }
 
@@ -892,31 +945,13 @@ public class MainController {
                 AppLogger.milestone("НАЧАЛО ПОЛНОГО ОБМЕНА ДЛЯ: " + peripheralServer.getName());
                 AppLogger.info("==========================================================");
 
-                // ЭТАП 1 и 2: Выгрузка из центра и загрузка в периферию
-                // Передаем список из одной базы (нашей периферии)
-                List<ServerInfo> targets = java.util.Collections.singletonList(peripheralServer);
-                
-                AppLogger.milestone("ЭТАП 1/4: Выгрузка из Центра и Загрузка в Периферию");
-                ExchangeService.ExchangeResult step1 = ExchangeService.unloadFromCentral(finalCentral, targets);
-                
-                if (!step1.isSuccess()) {
-                    AppLogger.error("Полный обмен прерван на этапе 1-2: " + step1.getMessage());
-                    StageTimer.reportAll("СВОДКА ПОЛНОГО ОБМЕНА (прерван на этапе 1-2): "
-                            + peripheralServer.getName());
-                    return null;
-                }
-
-                // Небольшая пауза, чтобы 1С точно отпустила файлы
-                try { Thread.sleep(2000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return null; }
-
-                // ЭТАП 3 и 4: Выгрузка из периферии и загрузка в центр
-                AppLogger.milestone("ЭТАП 3/4: Выгрузка из Периферии и Загрузка в Центр");
-                ExchangeService.ExchangeResult step2 = ExchangeService.unloadFromPeriphery(peripheralServer, finalCentral);
-                
-                if (!step2.isSuccess()) {
-                    AppLogger.error("Полный обмен прерван на этапе 3-4: " + step2.getMessage());
-                } else {
+                // Все четыре этапа одной операцией: ручной и автообмен не перемешаются
+                ExchangeService.ExchangeResult result =
+                        ExchangeService.fullExchange(peripheralServer, finalCentral);
+                if (result.isSuccess()) {
                     AppLogger.milestone("ПОЛНЫЙ ОБМЕН ДЛЯ " + peripheralServer.getName() + " УСПЕШНО ЗАВЕРШЕН.");
+                } else {
+                    AppLogger.error("Полный обмен прерван: " + result.getMessage());
                 }
 
                 // Итоговая сводка по этапам в порядке нумерации
