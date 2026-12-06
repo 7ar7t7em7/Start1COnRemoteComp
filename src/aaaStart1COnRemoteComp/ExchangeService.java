@@ -143,36 +143,36 @@ public class ExchangeService {
 
             String batContent = createUnloadBatContent(centralServer);
 
-            // Имя лога и параметры создаём один раз: при повторных запусках
-            // используем уже загруженные на сервер файлы unload.bat и aeparams.prm.
+            // BAT загружаем один раз, PRM — перед каждой попыткой: имя лога
+            // уникально, чтобы ошибка не затиралась следующей попыткой.
+            transfer.uploadBytes(batContent.getBytes(Charset.forName("Cp1251")), remoteShare, "unload.bat");
+            st.mark("bat");
+
             File localLog = null;
             String fromSign = centralServer.getDbSign() != null ? centralServer.getDbSign().trim() : "";
             String toSigns = writeToString;
-            String logFileName = generateLogFileName(fromSign, toSigns);
-            String prmContent = createUnloadPrmContent(logFileName, writeToString);
-
-            transfer.uploadBytes(batContent.getBytes(Charset.forName("Cp1251")), remoteShare, "unload.bat");
-            transfer.uploadBytes(prmContent.getBytes(Charset.forName("Cp1251")), remoteShare, "aeparams.prm");
-            st.mark("bat+prm");
-            AppLogger.info("unload.bat и aeparams.prm загружены на сервер. Повторные попытки будут использовать эти же файлы.");
 
             for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
                 for (ServerInfo target : targets) ExchangeStateStore.updateAttempt(target, attempt, mainOpId);
-                if (attempt > 1) {
-                    try {
-                        // Удаляем предыдущий лог, чтобы не принять старую ошибку
-                        // за результат новой попытки.
-                        transfer.delete(logShare, logFileName);
-                    } catch (Exception e) {
-                        AppLogger.error("Повтор выгрузки отменён: не удалось удалить предыдущий лог, "
-                                + "чтобы исключить повторное чтение старого результата. Причина: " + e.getMessage());
-                        return new ExchangeResult(false, "Не удалось подготовить лог для повторной попытки: "
-                                + e.getMessage());
-                    }
-                    AppLogger.info("Повторная попытка выгрузки " + attempt + " из " + MAX_RETRIES
-                            + " без повторной загрузки BAT/PRM.");
-                } else {
-                    AppLogger.info("Попытка выгрузки " + attempt + " из " + MAX_RETRIES);
+
+                String logFileName = generateLogFileName(fromSign, toSigns);
+                String prmContent = createUnloadPrmContent(logFileName, writeToString);
+                try {
+                    transfer.uploadBytes(prmContent.getBytes(Charset.forName("Cp1251")),
+                            remoteShare, "aeparams.prm");
+                } catch (Exception e) {
+                    AppLogger.error("Не удалось загрузить aeparams.prm для попытки " + attempt
+                            + ": " + e.getMessage());
+                    return new ExchangeResult(false, "Не удалось подготовить параметры 1С: " + e.getMessage());
+                }
+                st.mark("prm");
+                AppLogger.info("Попытка выгрузки " + attempt + " из " + MAX_RETRIES
+                        + "; лог: " + logFileName);
+
+                String busy = HangGuard.checkNoRunning(centralServer);
+                if (busy != null) {
+                    AppLogger.error("Выгрузка из центра отменена: " + busy);
+                    return new ExchangeResult(false, busy);
                 }
 
                 RemoteExecutor.ExecutionResult execResult = RemoteExecutor.execute(centralServer, "c:\\\\ae\\\\unload.bat");
@@ -180,34 +180,51 @@ public class ExchangeService {
                 markProcess(st, execResult);
                 st.mark("ожидание лога");
 
-                boolean logStarted = LogMonitor.waitForLogCreation(transfer, logShare, logFileName, 15);
-                if (!logStarted) {
-                    AppLogger.error("Лог-файл не появился (попытка " + attempt + ").");
-                    if (attempt < MAX_RETRIES) {
-                        Thread.sleep(10000);
-                        continue;
+                HangGuard guard = HangGuard.start(centralServer, execResult.getPid(),
+                        transfer, logShare, logFileName);
+                try {
+                    boolean logStarted = LogMonitor.waitForLogCreation(transfer, logShare, logFileName, guard == null ? 15 : 45, guard);
+                    if (!logStarted) {
+                        if (guard != null && guard.isAborted()) {
+                            return new ExchangeResult(false, guard.getMessage());
+                        }
+                        AppLogger.error("Лог-файл не появился (попытка " + attempt + ").");
+                        if (attempt < MAX_RETRIES) {
+                            Thread.sleep(10000);
+                            continue;
+                        }
+                        return new ExchangeResult(false, "Лог 1С не появился после " + MAX_RETRIES + " попыток.");
                     }
-                    return new ExchangeResult(false, "Лог 1С не появился после " + MAX_RETRIES + " попыток.");
-                }
 
-                AppLogger.info("Лог-файл создан. Ожидаем завершения обмена...");
-                LogMonitor.LogResult logResult = LogMonitor.waitAndDownload(transfer, logShare, logFileName, targets.size());
+                    AppLogger.info("Лог-файл создан. Ожидаем завершения обмена...");
+                    LogMonitor.LogResult logResult = LogMonitor.waitAndDownload(
+                            transfer, logShare, logFileName, targets.size(), guard);
+                    if (guard != null && guard.isAborted()) {
+                        return new ExchangeResult(false, guard.getMessage());
+                    }
+                    if (logResult.isSuccess()) {
+                        AppLogger.info("Выгрузка успешно завершена с попытки " + attempt);
+                        localLog = logResult.getLocalFile();
+                        st.mark("лог скачан");
+                        break;
+                    }
 
-                if (logResult.isSuccess()) {
-                    AppLogger.info("Выгрузка успешно завершена с попытки " + attempt);
-                    localLog = logResult.getLocalFile();
-                    st.mark("лог скачан");
-                    break;
-                }
-
-                AppLogger.error("Выгрузка: попытка " + attempt + " из " + MAX_RETRIES
-                        + " завершилась ошибкой 1С: " + logResult.getErrorMessage());
-                if (attempt < MAX_RETRIES) {
-                    AppLogger.info("Повторяем запуск с теми же unload.bat и aeparams.prm через 10 секунд.");
-                    Thread.sleep(10000);
-                } else {
-                    return new ExchangeResult(false, "Выгрузка не удалась после " + MAX_RETRIES
-                            + " попыток. Последняя причина: " + logResult.getErrorMessage());
+                    AppLogger.error("Выгрузка: попытка " + attempt + " из " + MAX_RETRIES
+                            + " завершилась ошибкой 1С: " + logResult.getErrorMessage());
+                    if (logResult.shouldStopRetrying()) {
+                        return new ExchangeResult(false, logResult.getErrorMessage());
+                    }
+                    if (attempt < MAX_RETRIES) {
+                        AppLogger.info("Повторяем запуск с новым aeparams.prm через 10 секунд.");
+                        Thread.sleep(10000);
+                    } else {
+                        return new ExchangeResult(false, "Выгрузка не удалась после " + MAX_RETRIES
+                                + " попыток. Последняя причина: " + logResult.getErrorMessage());
+                    }
+                } finally {
+                    if (guard != null) {
+                        guard.stop();
+                    }
                 }
             }
 
@@ -299,36 +316,35 @@ public class ExchangeService {
 
             transfer.mkdir(remoteShare, "Log");
 
-            String logFileName = generateLogFileName(
-                    peripheralServer.getDbSign() != null ? peripheralServer.getDbSign().trim() : "",
-                    centralServer.getDbSign() != null ? centralServer.getDbSign().trim() : ""
-            );
-            String prmContent = createUnloadPrmContent(logFileName, centralServer.getDbSign().trim());
             String batContent = createUnloadBatContent(peripheralServer);
-
-            // Загружаем BAT и PRM один раз. Все повторные запуски используют их же.
-            transfer.uploadBytes(prmContent.getBytes(Charset.forName("Cp1251")), remoteShare, "aeparams.prm");
             transfer.uploadBytes(batContent.getBytes(Charset.forName("Cp866")), remoteShare, "unload.bat");
-            st.mark("bat+prm");
-            AppLogger.info("unload.bat и aeparams.prm загружены на периферию. Повторные попытки будут использовать эти же файлы.");
+            st.mark("bat");
 
             LogMonitor.LogResult successfulLogResult = null;
             for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
                 ExchangeStateStore.updateAttempt(peripheralServer, attempt, mainOpId);
-                if (attempt > 1) {
-                    try {
-                        // Старый лог удаляем, иначе его маркер ошибки будет найден снова.
-                        transfer.delete(logShare, logFileName);
-                    } catch (Exception e) {
-                        AppLogger.error("Повтор выгрузки отменён: не удалось удалить предыдущий лог, "
-                                + "чтобы исключить повторное чтение старого результата. Причина: " + e.getMessage());
-                        return new ExchangeResult(false, "Не удалось подготовить лог для повторной попытки: "
-                                + e.getMessage());
-                    }
-                    AppLogger.info("Повторная попытка выгрузки " + attempt + " из " + MAX_RETRIES
-                            + " без повторной загрузки BAT/PRM.");
-                } else {
-                    AppLogger.info("Попытка выгрузки " + attempt + " из " + MAX_RETRIES);
+
+                String logFileName = generateLogFileName(
+                        peripheralServer.getDbSign() != null ? peripheralServer.getDbSign().trim() : "",
+                        centralServer.getDbSign() != null ? centralServer.getDbSign().trim() : ""
+                );
+                String prmContent = createUnloadPrmContent(logFileName, centralServer.getDbSign().trim());
+                try {
+                    transfer.uploadBytes(prmContent.getBytes(Charset.forName("Cp1251")),
+                            remoteShare, "aeparams.prm");
+                } catch (Exception e) {
+                    AppLogger.error("Не удалось загрузить aeparams.prm для попытки " + attempt
+                            + ": " + e.getMessage());
+                    return new ExchangeResult(false, "Не удалось подготовить параметры 1С: " + e.getMessage());
+                }
+                st.mark("prm");
+                AppLogger.info("Попытка выгрузки " + attempt + " из " + MAX_RETRIES
+                        + "; лог: " + logFileName);
+
+                String busy = HangGuard.checkNoRunning(peripheralServer);
+                if (busy != null) {
+                    AppLogger.error("Выгрузка из периферии отменена: " + busy);
+                    return new ExchangeResult(false, busy);
                 }
 
                 RemoteExecutor.ExecutionResult execResult = RemoteExecutor.execute(peripheralServer, "c:\\\\ae\\\\unload.bat");
@@ -336,33 +352,51 @@ public class ExchangeService {
                 markProcess(st, execResult);
                 st.mark("ожидание лога");
 
-                boolean logStarted = LogMonitor.waitForLogCreation(transfer, logShare, logFileName, 15);
-                if (!logStarted) {
-                    AppLogger.error("Лог-файл не появился (попытка " + attempt + " из " + MAX_RETRIES + ").");
-                    if (attempt < MAX_RETRIES) {
-                        Thread.sleep(10000);
-                        continue;
+                HangGuard guard = HangGuard.start(peripheralServer, execResult.getPid(),
+                        transfer, logShare, logFileName);
+                try {
+                    boolean logStarted = LogMonitor.waitForLogCreation(transfer, logShare, logFileName, guard == null ? 15 : 45, guard);
+                    if (!logStarted) {
+                        if (guard != null && guard.isAborted()) {
+                            return new ExchangeResult(false, guard.getMessage());
+                        }
+                        AppLogger.error("Лог-файл не появился (попытка " + attempt + " из " + MAX_RETRIES + ").");
+                        if (attempt < MAX_RETRIES) {
+                            Thread.sleep(10000);
+                            continue;
+                        }
+                        return new ExchangeResult(false, "Лог 1С не появился после " + MAX_RETRIES + " попыток.");
                     }
-                    return new ExchangeResult(false, "Лог 1С не появился после " + MAX_RETRIES + " попыток.");
-                }
 
-                AppLogger.info("Лог-файл создан. Ожидаем завершения выгрузки...");
-                LogMonitor.LogResult logResult = LogMonitor.waitAndDownload(transfer, logShare, logFileName, 1);
-                if (logResult.isSuccess()) {
-                    successfulLogResult = logResult;
-                    st.mark("лог скачан");
-                    AppLogger.milestone("Выгрузка на периферии завершена успешно с попытки " + attempt + ".");
-                    break;
-                }
+                    AppLogger.info("Лог-файл создан. Ожидаем завершения выгрузки...");
+                    LogMonitor.LogResult logResult = LogMonitor.waitAndDownload(
+                            transfer, logShare, logFileName, 1, guard);
+                    if (guard != null && guard.isAborted()) {
+                        return new ExchangeResult(false, guard.getMessage());
+                    }
+                    if (logResult.isSuccess()) {
+                        successfulLogResult = logResult;
+                        st.mark("лог скачан");
+                        AppLogger.milestone("Выгрузка на периферии завершена успешно с попытки " + attempt + ".");
+                        break;
+                    }
 
-                AppLogger.error("Выгрузка на периферии: попытка " + attempt + " из " + MAX_RETRIES
-                        + " завершилась ошибкой 1С: " + logResult.getErrorMessage());
-                if (attempt < MAX_RETRIES) {
-                    AppLogger.info("Повторяем запуск с теми же unload.bat и aeparams.prm через 10 секунд.");
-                    Thread.sleep(10000);
-                } else {
-                    return new ExchangeResult(false, "Выгрузка на периферии не удалась после " + MAX_RETRIES
-                            + " попыток. Последняя причина: " + logResult.getErrorMessage());
+                    AppLogger.error("Выгрузка на периферии: попытка " + attempt + " из " + MAX_RETRIES
+                            + " завершилась ошибкой 1С: " + logResult.getErrorMessage());
+                    if (logResult.shouldStopRetrying()) {
+                        return new ExchangeResult(false, logResult.getErrorMessage());
+                    }
+                    if (attempt < MAX_RETRIES) {
+                        AppLogger.info("Повторяем запуск с новым aeparams.prm через 10 секунд.");
+                        Thread.sleep(10000);
+                    } else {
+                        return new ExchangeResult(false, "Выгрузка на периферии не удалась после " + MAX_RETRIES
+                                + " попыток. Последняя причина: " + logResult.getErrorMessage());
+                    }
+                } finally {
+                    if (guard != null) {
+                        guard.stop();
+                    }
                 }
             }
 
@@ -451,32 +485,30 @@ public class ExchangeService {
             String fromSign = peripheralServer.getDbSign() != null ? peripheralServer.getDbSign().trim() : "";
             String toSign = centralServer.getDbSign() != null ? centralServer.getDbSign().trim() : "";
 
-            // Имя лога и параметры создаём один раз: все попытки загрузки
-            // используют уже переданные на сервер unload.bat и aeparams.prm.
-            String logFileName = generateLogFileName(fromSign, toSign);
-            String prmContent = createLoadPrmContent(logFileName, peripheralServer.getDbSign().trim());
-
             transfer.uploadBytes(batContent.getBytes(Charset.forName("Cp1251")), remoteShare, "unload.bat");
-            transfer.uploadBytes(prmContent.getBytes(Charset.forName("Cp1251")), remoteShare, "aeparams.prm");
-            st.mark("bat+prm");
-            AppLogger.info("unload.bat и aeparams.prm загружены на центральный сервер. Повторные попытки будут использовать эти же файлы.");
+            st.mark("bat");
 
             for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
                 ExchangeStateStore.updateAttempt(peripheralServer, attempt, operationId);
-                if (attempt > 1) {
-                    try {
-                        // Удаляем предыдущий лог, чтобы не принять старый результат за новый.
-                        transfer.delete(logShare, logFileName);
-                    } catch (Exception e) {
-                        AppLogger.error("Повторная загрузка отменена: не удалось удалить предыдущий лог. Причина: "
-                                + e.getMessage());
-                        return new ExchangeResult(false, "Не удалось подготовить лог для повторной попытки: "
-                                + e.getMessage());
-                    }
-                    AppLogger.info("Повторная попытка загрузки в центр " + attempt + " из " + MAX_RETRIES
-                            + " без повторной загрузки BAT/PRM.");
-                } else {
-                    AppLogger.info("Попытка загрузки в центр " + attempt + " из " + MAX_RETRIES);
+
+                String logFileName = generateLogFileName(fromSign, toSign);
+                String prmContent = createLoadPrmContent(logFileName, peripheralServer.getDbSign().trim());
+                try {
+                    transfer.uploadBytes(prmContent.getBytes(Charset.forName("Cp1251")),
+                            remoteShare, "aeparams.prm");
+                } catch (Exception e) {
+                    AppLogger.error("Не удалось загрузить aeparams.prm для попытки " + attempt
+                            + ": " + e.getMessage());
+                    return new ExchangeResult(false, "Не удалось подготовить параметры 1С: " + e.getMessage());
+                }
+                st.mark("prm");
+                AppLogger.info("Попытка загрузки в центр " + attempt + " из " + MAX_RETRIES
+                        + "; лог: " + logFileName);
+
+                String busy = HangGuard.checkNoRunning(centralServer);
+                if (busy != null) {
+                    AppLogger.error("Загрузка в центр отменена: " + busy);
+                    return new ExchangeResult(false, busy);
                 }
 
                 RemoteExecutor.ExecutionResult execResult = RemoteExecutor.execute(centralServer, "c:\\\\ae\\\\unload.bat");
@@ -484,25 +516,45 @@ public class ExchangeService {
                 markProcess(st, execResult);
                 st.mark("ожидание лога");
 
-                boolean logStarted = LogMonitor.waitForLogCreation(transfer, logShare, logFileName, 60);
-                if (!logStarted) {
-                    AppLogger.error("Не удалось начать загрузку в центр (попытка " + attempt + ").");
-                    if (attempt == MAX_RETRIES) return new ExchangeResult(false, "Не удалось начать загрузку в центр");
-                    Thread.sleep(10000);
-                    continue;
-                }
-
-                LogMonitor.LogResult logResult = LogMonitor.waitAndDownload(transfer, logShare, logFileName, 1);
-                if (logResult.isSuccess()) {
-                    st.mark("лог скачан");
-                    AppLogger.milestone(">>> ЗАГРУЗКА В ЦЕНТР УСПЕШНО ЗАВЕРШЕНА <<<");
-                    return new ExchangeResult(true, "Загрузка в центр завершена успешно");
-                } else {
-                    AppLogger.warn("Попытка загрузки в центр " + attempt + " завершилась ошибкой.");
-                    if (attempt < MAX_RETRIES) {
+                HangGuard guard = HangGuard.start(centralServer, execResult.getPid(),
+                        transfer, logShare, logFileName);
+                try {
+                    boolean logStarted = LogMonitor.waitForLogCreation(transfer, logShare, logFileName, 60, guard);
+                    if (!logStarted) {
+                        if (guard != null && guard.isAborted()) {
+                            return new ExchangeResult(false, guard.getMessage());
+                        }
+                        AppLogger.error("Не удалось начать загрузку в центр (попытка " + attempt + ").");
+                        if (attempt == MAX_RETRIES) {
+                            return new ExchangeResult(false, "Не удалось начать загрузку в центр");
+                        }
                         Thread.sleep(10000);
+                        continue;
+                    }
+
+                    LogMonitor.LogResult logResult = LogMonitor.waitAndDownload(
+                            transfer, logShare, logFileName, 1, guard);
+                    if (guard != null && guard.isAborted()) {
+                        return new ExchangeResult(false, guard.getMessage());
+                    }
+                    if (logResult.isSuccess()) {
+                        st.mark("лог скачан");
+                        AppLogger.milestone(">>> ЗАГРУЗКА В ЦЕНТР УСПЕШНО ЗАВЕРШЕНА <<<");
+                        return new ExchangeResult(true, "Загрузка в центр завершена успешно");
                     } else {
-                        return new ExchangeResult(false, "Все " + MAX_RETRIES + " попытки загрузки в центр провалились");
+                        AppLogger.warn("Попытка загрузки в центр " + attempt + " завершилась ошибкой.");
+                        if (logResult.shouldStopRetrying()) {
+                            return new ExchangeResult(false, logResult.getErrorMessage());
+                        }
+                        if (attempt < MAX_RETRIES) {
+                            Thread.sleep(10000);
+                        } else {
+                            return new ExchangeResult(false, "Все " + MAX_RETRIES + " попытки загрузки в центр провалились");
+                        }
+                    }
+                } finally {
+                    if (guard != null) {
+                        guard.stop();
                     }
                 }
             }
@@ -677,35 +729,59 @@ public class ExchangeService {
 
                 AppLogger.info("Загружены unload.bat и aeparams.prm; Попытка загрузки " + attempt + " из " + MAX_RETRIES);
 
+                String busy = HangGuard.checkNoRunning(peripheralServer);
+                if (busy != null) {
+                    AppLogger.error("Загрузка в периферию отменена: " + busy);
+                    return new ExchangeResult(false, busy);
+                }
+
                 RemoteExecutor.ExecutionResult execResult = RemoteExecutor.execute(peripheralServer, "c:\\ae\\unload.bat");
                 AppLogger.info("Результат запуска BAT: " + execResult.getShortString());
                 markProcess(st, execResult);
                 st.mark("ожидание лога");
 
-                boolean logStarted = LogMonitor.waitForLogCreation(transfer, logShare, logFileName, 10);
-                if (!logStarted) {
-                    AppLogger.error("Не удалось начать загрузку (попытка " + attempt + ").");
-                    if (attempt == MAX_RETRIES) {
-                        return new ExchangeResult(false, "Не удалось начать загрузку на " + peripheralServer.getName());
-                    }
-                    Thread.sleep(10000);
-                    continue;
-                }
-
-                AppLogger.info("Лог-файл создан. Ожидаем завершения загрузки...");
-                LogMonitor.LogResult logResult = LogMonitor.waitAndDownload(transfer, logShare, logFileName, 1);
-
-                if (logResult.isSuccess()) {
-                    st.mark("лог скачан");
-                    AppLogger.milestone(">>> ЗАГРУЗКА НА " + peripheralServer.getName() + " УСПЕШНО ЗАВЕРШЕНА <<<");
-                    return new ExchangeResult(true, "Загрузка на периферию завершена успешно");
-                } else {
-                    AppLogger.warn("Попытка загрузки " + attempt + " завершилась ошибкой.");
-                    if (attempt < MAX_RETRIES) {
-                        AppLogger.info("Ждем 10 секунд перед повтором...");
+                HangGuard guard = HangGuard.start(peripheralServer, execResult.getPid(),
+                        transfer, logShare, logFileName);
+                try {
+                    boolean logStarted = LogMonitor.waitForLogCreation(transfer, logShare, logFileName, guard == null ? 10 : 45, guard);
+                    if (!logStarted) {
+                        if (guard != null && guard.isAborted()) {
+                            return new ExchangeResult(false, guard.getMessage());
+                        }
+                        AppLogger.error("Не удалось начать загрузку (попытка " + attempt + ").");
+                        if (attempt == MAX_RETRIES) {
+                            return new ExchangeResult(false, "Не удалось начать загрузку на " + peripheralServer.getName());
+                        }
                         Thread.sleep(10000);
+                        continue;
+                    }
+
+                    AppLogger.info("Лог-файл создан. Ожидаем завершения загрузки...");
+                    LogMonitor.LogResult logResult = LogMonitor.waitAndDownload(
+                            transfer, logShare, logFileName, 1, guard);
+                    if (guard != null && guard.isAborted()) {
+                        return new ExchangeResult(false, guard.getMessage());
+                    }
+
+                    if (logResult.isSuccess()) {
+                        st.mark("лог скачан");
+                        AppLogger.milestone(">>> ЗАГРУЗКА НА " + peripheralServer.getName() + " УСПЕШНО ЗАВЕРШЕНА <<<");
+                        return new ExchangeResult(true, "Загрузка на периферию завершена успешно");
                     } else {
-                        return new ExchangeResult(false, "Все " + MAX_RETRIES + " попытки провалились");
+                        AppLogger.warn("Попытка загрузки " + attempt + " завершилась ошибкой.");
+                        if (logResult.shouldStopRetrying()) {
+                            return new ExchangeResult(false, logResult.getErrorMessage());
+                        }
+                        if (attempt < MAX_RETRIES) {
+                            AppLogger.info("Ждем 10 секунд перед повтором...");
+                            Thread.sleep(10000);
+                        } else {
+                            return new ExchangeResult(false, "Все " + MAX_RETRIES + " попытки провалились");
+                        }
+                    }
+                } finally {
+                    if (guard != null) {
+                        guard.stop();
                     }
                 }
             }

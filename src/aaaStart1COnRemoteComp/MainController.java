@@ -149,20 +149,31 @@ public class MainController {
                 super.updateItem(item, empty);
                 ServerInfo server = getTreeTableRow() == null ? null : getTreeTableRow().getItem();
                 ExchangeState state = server == null ? null : ExchangeStateStore.get(server);
-                if (empty || item == null || item.isBlank()) {
+                boolean blocked = server != null && !server.isCentral() && BlockedServers.isBlocked(server);
+
+                String text = item;
+                if (blocked) {
+                    text = "⚠ " + (item == null || item.isBlank() ? "требует внимания" : item);
+                }
+                if (empty || text == null || text.isBlank()) {
                     setText(null);
                     setTooltip(null);
                     setStyle("");
                 } else {
-                    setText(item);
-                    setTooltip(state == null ? null : new Tooltip(buildStateTooltip(state)));
-                    String color = "#555555";
-                    if (state != null) {
-                        if (state.getStatus() == ExchangeStatus.SUCCESS) color = "#16803c";
-                        else if (state.getStatus() == ExchangeStatus.FAILED || state.getStatus() == ExchangeStatus.INTERRUPTED) color = "#c62828";
-                        else if (state.getStatus() == ExchangeStatus.RUNNING) color = "#b7791f";
+                    setText(text);
+                    if (blocked) {
+                        setTooltip(new Tooltip("Заблокирована: " + BlockedServers.reason(server)));
+                        setStyle("-fx-text-fill: #c62828; -fx-padding: 2 5 2 5;");
+                    } else {
+                        setTooltip(state == null ? null : new Tooltip(buildStateTooltip(state)));
+                        String color = "#555555";
+                        if (state != null) {
+                            if (state.getStatus() == ExchangeStatus.SUCCESS) color = "#16803c";
+                            else if (state.getStatus() == ExchangeStatus.FAILED || state.getStatus() == ExchangeStatus.INTERRUPTED) color = "#c62828";
+                            else if (state.getStatus() == ExchangeStatus.RUNNING) color = "#b7791f";
+                        }
+                        setStyle("-fx-text-fill: " + color + "; -fx-padding: 2 5 2 5;");
                     }
-                    setStyle("-fx-text-fill: " + color + "; -fx-padding: 2 5 2 5;");
                 }
             }
         });
@@ -247,6 +258,15 @@ public class MainController {
                 treeTableView.refresh();
             });
 
+            // Снятие блокировки после зависания 1С (только вручную)
+            MenuItem unblockItem = new MenuItem("Снять блокировку");
+            unblockItem.setOnAction(e -> {
+                ServerInfo s = row.getItem();
+                if (s == null || s.isCentral()) return;
+                BlockedServers.unblock(s);
+                treeTableView.refresh();
+            });
+
             MenuItem editItem = new MenuItem("Редактировать");
             editItem.setOnAction(e -> {
                 ServerInfo s = row.getItem();
@@ -260,7 +280,7 @@ public class MainController {
             });
 
             ContextMenu menu = new ContextMenu(exchangeItem, fullExchangeItem, autoExchangeItem,
-                    stopAutoExchangeItem, new SeparatorMenuItem(), pingItem, editItem);
+                    stopAutoExchangeItem, unblockItem, new SeparatorMenuItem(), pingItem, editItem);
             row.setContextMenu(menu);
 
             // Перед показом меню освежаем галочку и видимость пунктов:
@@ -273,6 +293,7 @@ public class MainController {
                         && autoExchange != null && autoExchange.isEnabled(current));
                 stopAutoExchangeItem.setVisible(current != null && current.isCentral()
                         && autoExchange != null && autoExchange.hasEnabled());
+                unblockItem.setVisible(periphery && BlockedServers.isBlocked(current));
             });
 
             // Строки переиспользуются, поэтому подпись пункта обмена

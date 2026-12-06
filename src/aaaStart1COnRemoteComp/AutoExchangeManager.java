@@ -186,6 +186,9 @@ public class AutoExchangeManager {
             if (server == null || server.isCentral()) {
                 continue;
             }
+            if (BlockedServers.isBlocked(server)) {
+                continue;
+            }
             long due = nextAttemptAt.getOrDefault(id, 0L);
             if (due <= now && due < earliest) {
                 earliest = due;
@@ -200,6 +203,11 @@ public class AutoExchangeManager {
     /** Полный обмен одной ПБ: те же четыре этапа, что и ручной «Полный обмен». */
     private void runFullExchange(ServerInfo peripheral) {
         String id = peripheral.getId();
+        if (BlockedServers.isBlocked(peripheral)) {
+            AppLogger.warn("АВТООБМЕН: ПБ «" + peripheral.getName()
+                    + "» заблокирована: " + BlockedServers.reason(peripheral));
+            return;
+        }
         // Страховка от частого повтора, если выполнение прервётся исключением.
         nextAttemptAt.put(id, System.currentTimeMillis() + QUICK_RETRY_MS);
 
@@ -253,6 +261,14 @@ public class AutoExchangeManager {
      */
     private void scheduleFailure(ServerInfo peripheral, String message, ExchangeStage stage) {
         String id = peripheral.getId();
+        if (BlockedServers.isBlocked(peripheral)) {
+            AppLogger.warn("АВТООБМЕН: ПБ «" + peripheral.getName()
+                    + "» заблокирована и требует ручного вмешательства: "
+                    + BlockedServers.reason(peripheral));
+            nextAttemptAt.remove(id);
+            uiRefresh.run();
+            return;
+        }
         int retries = quickRetries.merge(id, 1, Integer::sum);
         boolean quick = stage != ExchangeStage.LOAD_TO_CENTER && retries <= MAX_QUICK_RETRIES;
         long delay = quick ? QUICK_RETRY_MS : INTERVAL_MS;

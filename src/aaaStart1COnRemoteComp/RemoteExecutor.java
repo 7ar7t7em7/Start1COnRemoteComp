@@ -43,6 +43,7 @@ public class RemoteExecutor {
             }
         }
 
+        public long getPid()         { return pid; }
         public long getStartedAt()  { return startedAt; }
         public long getFinishedAt() { return finishedAt; }
         public int  getExitCode()   { return exitCode; }

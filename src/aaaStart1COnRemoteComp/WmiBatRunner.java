@@ -206,6 +206,205 @@ public class WmiBatRunner {
         return output.matches("(?s).*ProcessId\\s+\\d+.*");
     }
 
+    /**
+     * Описание процесса на удалённом компьютере.
+     */
+    public static final class ProcessEntry {
+        public final long pid;
+        public final String commandLine;
+
+        public ProcessEntry(long pid, String commandLine) {
+            this.pid = pid;
+            this.commandLine = commandLine == null ? "" : commandLine;
+        }
+    }
+
+    /** Список процессов с указанным именем образа и их командными строками. */
+    public List<ProcessEntry> listProcesses(String processName) throws IOException, InterruptedException {
+        if (requiresPowerShell()) {
+            String script =
+                    "$ErrorActionPreference = 'Stop'\n" +
+                    "$secure = ConvertTo-SecureString $env:WMI_PASSWORD -AsPlainText -Force\n" +
+                    "$credential = New-Object System.Management.Automation.PSCredential($env:WMI_USERNAME, $secure)\n" +
+                    "$filter = \"Name='\" + $env:WMI_PROCESS_NAME.Replace(\"'\", \"''\") + \"'\"\n" +
+                    "$items = Get-WmiObject -ComputerName $env:WMI_HOST -Credential $credential " +
+                    "-Class Win32_Process -Filter $filter -ErrorAction Stop\n" +
+                    "foreach ($p in $items) { Write-Output ('PID=' + $p.ProcessId); Write-Output ('CMD=' + $p.CommandLine); Write-Output 'END' }\n";
+            List<String> commandLine = powerShellCommand(script);
+            ProcessBuilder builder = new ProcessBuilder(commandLine);
+            builder.environment().put("WMI_HOST", host);
+            builder.environment().put("WMI_USERNAME", username);
+            builder.environment().put("WMI_PASSWORD", password);
+            builder.environment().put("WMI_PROCESS_NAME", processName);
+            String output = executeAndRead(builder, timeoutSeconds,
+                    "Превышен таймаут получения списка процессов (" + timeoutSeconds + " сек)");
+            return parsePowerShellProcesses(output);
+        }
+
+        List<String> cmdList = new ArrayList<>();
+        cmdList.add("cmd.exe");
+        cmdList.add("/c");
+        cmdList.add("wmic");
+        cmdList.add("/node:" + host);
+        cmdList.add("/user:\"" + username + "\"");
+        cmdList.add("/password:" + password);
+        cmdList.add("process");
+        cmdList.add("where");
+        cmdList.add("name='" + processName + "'");
+        cmdList.add("get");
+        cmdList.add("processid,commandline");
+        cmdList.add("/format:list");
+
+        String output = executeAndRead(cmdList, timeoutSeconds,
+                "Превышен таймаут получения списка процессов (" + timeoutSeconds + " сек)");
+        return parseWmicList(output);
+    }
+
+    /**
+     * Суммарное процессорное время процесса в единицах 100 нс
+     * (kernel + user). Возвращает -1, если процесс не найден.
+     */
+    public long getProcessCpu100ns(long pid) throws IOException, InterruptedException {
+        if (requiresPowerShell()) {
+            String script =
+                    "$ErrorActionPreference = 'Stop'\n" +
+                    "$secure = ConvertTo-SecureString $env:WMI_PASSWORD -AsPlainText -Force\n" +
+                    "$credential = New-Object System.Management.Automation.PSCredential($env:WMI_USERNAME, $secure)\n" +
+                    "$items = Get-WmiObject -ComputerName $env:WMI_HOST -Credential $credential " +
+                    "-Class Win32_Process -Filter ('ProcessId=' + $env:WMI_PROCESS_ID) -ErrorAction Stop\n" +
+                    "if ($items) { Write-Output ('CPU=' + ([int64]$items.KernelModeTime + [int64]$items.UserModeTime)) } else { Write-Output 'CPU=-1' }\n";
+            List<String> commandLine = powerShellCommand(script);
+            ProcessBuilder builder = new ProcessBuilder(commandLine);
+            builder.environment().put("WMI_HOST", host);
+            builder.environment().put("WMI_USERNAME", username);
+            builder.environment().put("WMI_PASSWORD", password);
+            builder.environment().put("WMI_PROCESS_ID", Long.toString(pid));
+            String output = executeAndRead(builder, 20,
+                    "Превышен таймаут получения CPU процесса (20 сек)");
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("CPU=(-?\\d+)").matcher(output);
+            return m.find() ? Long.parseLong(m.group(1)) : -1;
+        }
+
+        List<String> cmdList = new ArrayList<>();
+        cmdList.add("cmd.exe");
+        cmdList.add("/c");
+        cmdList.add("wmic");
+        cmdList.add("/node:" + host);
+        cmdList.add("/user:\"" + username + "\"");
+        cmdList.add("/password:" + password);
+        cmdList.add("process");
+        cmdList.add("where");
+        cmdList.add("processid=" + pid);
+        cmdList.add("get");
+        cmdList.add("kernelmodetime,usermodetime");
+        cmdList.add("/format:list");
+
+        String output = executeAndRead(cmdList, 20,
+                "Превышен таймаут получения CPU процесса (20 сек)");
+        java.util.regex.Matcher kernel = java.util.regex.Pattern
+                .compile("KernelModeTime=(\\d+)").matcher(output);
+        java.util.regex.Matcher user = java.util.regex.Pattern
+                .compile("UserModeTime=(\\d+)").matcher(output);
+        if (!kernel.find() || !user.find()) {
+            return -1;
+        }
+        return Long.parseLong(kernel.group(1)) + Long.parseLong(user.group(1));
+    }
+
+    /** Завершает процесс по PID. Возвращает true, если завершение принято WMI. */
+    public boolean terminateProcess(long pid) throws IOException, InterruptedException {
+        if (requiresPowerShell()) {
+            String script =
+                    "$ErrorActionPreference = 'Stop'\n" +
+                    "$secure = ConvertTo-SecureString $env:WMI_PASSWORD -AsPlainText -Force\n" +
+                    "$credential = New-Object System.Management.Automation.PSCredential($env:WMI_USERNAME, $secure)\n" +
+                    "$items = Get-WmiObject -ComputerName $env:WMI_HOST -Credential $credential " +
+                    "-Class Win32_Process -Filter ('ProcessId=' + $env:WMI_PROCESS_ID) -ErrorAction Stop\n" +
+                    "if ($items) { $r = $items.Terminate(); Write-Output ('RC=' + $r.ReturnValue) } else { Write-Output 'RC=0' }\n";
+            List<String> commandLine = powerShellCommand(script);
+            ProcessBuilder builder = new ProcessBuilder(commandLine);
+            builder.environment().put("WMI_HOST", host);
+            builder.environment().put("WMI_USERNAME", username);
+            builder.environment().put("WMI_PASSWORD", password);
+            builder.environment().put("WMI_PROCESS_ID", Long.toString(pid));
+            String output = executeAndRead(builder, 20,
+                    "Превышен таймаут завершения процесса (20 сек)");
+            return output.contains("RC=0");
+        }
+
+        List<String> cmdList = new ArrayList<>();
+        cmdList.add("cmd.exe");
+        cmdList.add("/c");
+        cmdList.add("wmic");
+        cmdList.add("/node:" + host);
+        cmdList.add("/user:\"" + username + "\"");
+        cmdList.add("/password:" + password);
+        cmdList.add("process");
+        cmdList.add("where");
+        cmdList.add("processid=" + pid);
+        cmdList.add("call");
+        cmdList.add("terminate");
+
+        String output = executeAndRead(cmdList, 20,
+                "Превышен таймаут завершения процесса (20 сек)");
+        return output.contains("ReturnValue = 0") || output.toLowerCase().contains("successful");
+    }
+
+    private static List<ProcessEntry> parseWmicList(String output) {
+        List<ProcessEntry> result = new ArrayList<>();
+        String commandLine = "";
+        long pid = -1;
+        for (String raw : output.split("\\R")) {
+            String line = raw.trim();
+            if (line.isEmpty()) {
+                if (pid > 0) {
+                    result.add(new ProcessEntry(pid, commandLine));
+                }
+                commandLine = "";
+                pid = -1;
+                continue;
+            }
+            if (line.regionMatches(true, 0, "CommandLine=", 0, 12)) {
+                commandLine = line.substring(12).trim();
+            } else if (line.regionMatches(true, 0, "ProcessId=", 0, 10)) {
+                try {
+                    pid = Long.parseLong(line.substring(10).trim());
+                } catch (NumberFormatException ignored) {
+                    pid = -1;
+                }
+            }
+        }
+        if (pid > 0) {
+            result.add(new ProcessEntry(pid, commandLine));
+        }
+        return result;
+    }
+
+    private static List<ProcessEntry> parsePowerShellProcesses(String output) {
+        List<ProcessEntry> result = new ArrayList<>();
+        long pid = -1;
+        String commandLine = "";
+        for (String raw : output.split("\\R")) {
+            String line = raw.trim();
+            if (line.startsWith("PID=")) {
+                try {
+                    pid = Long.parseLong(line.substring(4).trim());
+                } catch (NumberFormatException ignored) {
+                    pid = -1;
+                }
+            } else if (line.startsWith("CMD=")) {
+                commandLine = line.substring(4).trim();
+            } else if (line.equals("END")) {
+                if (pid > 0) {
+                    result.add(new ProcessEntry(pid, commandLine));
+                }
+                pid = -1;
+                commandLine = "";
+            }
+        }
+        return result;
+    }
+
     private String executeAndRead(List<String> commandLine, long timeout, String timeoutMessage)
             throws IOException, InterruptedException {
         return executeAndRead(new ProcessBuilder(commandLine), timeout, timeoutMessage);
