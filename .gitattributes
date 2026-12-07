@@ -1,0 +1,2 @@
+# Batch-файлы должны иметь CRLF: cmd.exe плохо разбирает LF-файлы.
+*.bat text eol=crlf
