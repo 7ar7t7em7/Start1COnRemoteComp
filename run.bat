@@ -42,6 +42,12 @@ if errorlevel 1 (
     exit /b 1
 )
 
+rem javac не копирует ресурсы (MainLayout.fxml и т.п.) — копируем их сами.
+if not exist "bin\aaaStart1COnRemoteComp" mkdir "bin\aaaStart1COnRemoteComp"
+for %%f in ("src\aaaStart1COnRemoteComp\*.*") do (
+    if /I not "%%~xf"==".java" copy /Y "%%~f" "bin\aaaStart1COnRemoteComp\" >nul
+)
+
 if /i "%~1"=="build" (
     echo Сборка завершена.
     exit /b 0
