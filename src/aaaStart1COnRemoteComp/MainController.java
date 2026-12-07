@@ -53,6 +53,7 @@ public class MainController {
     private void initialize() {
         // Связываем UI с логгером (фабрика ячеек задается внутри AppLogger)
         AppLogger.setUiLogArea(logArea);
+        AppLogger.info("Каталог данных приложения: " + AppPaths.base());
 
         // Настройка ячейки для лога (множественное выделение)
         logArea.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);

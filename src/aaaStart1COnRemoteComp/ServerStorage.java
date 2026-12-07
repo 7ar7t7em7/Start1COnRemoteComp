@@ -12,7 +12,6 @@ import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -21,8 +20,8 @@ import java.util.List;
  */
 public class ServerStorage {
 
-    // Путь к файлу. Лежит в домашней папке пользователя: C:\Users\<user>\1c_servers.json
-	private static final Path FILE_PATH = Paths.get("D:\\ae\\Config\\1c_servers.json");
+    // Путь к файлу конфигурации; базовый каталог задаётся в AppPaths.
+	private static final Path FILE_PATH = AppPaths.config().resolve("1c_servers.json");
 
     private static final Gson GSON = new GsonBuilder()
             .setPrettyPrinting() // Читаемый формат с отступами

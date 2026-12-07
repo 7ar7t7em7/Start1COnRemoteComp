@@ -11,7 +11,6 @@ import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -22,9 +21,9 @@ import java.util.Map;
 
 /** Хранит последнее состояние обмена каждой периферийной базы. */
 public final class ExchangeStateStore {
-    private static final Path FILE_PATH = Paths.get("D:\\ae\\Config\\exchange_state.json");
-    private static final Path TEMP_PATH = Paths.get("D:\\ae\\Config\\exchange_state.json.tmp");
-    private static final Path BACKUP_PATH = Paths.get("D:\\ae\\Config\\exchange_state.json.bak");
+    private static final Path FILE_PATH = AppPaths.config().resolve("exchange_state.json");
+    private static final Path TEMP_PATH = AppPaths.config().resolve("exchange_state.json.tmp");
+    private static final Path BACKUP_PATH = AppPaths.config().resolve("exchange_state.json.bak");
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Type LIST_TYPE = new TypeToken<List<ExchangeState>>() {}.getType();
     private static final Map<String, ExchangeState> STATES = new LinkedHashMap<>();

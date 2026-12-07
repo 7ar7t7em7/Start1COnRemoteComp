@@ -11,7 +11,6 @@ import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -32,7 +31,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public class AutoExchangeManager {
 
-    private static final Path STATE_FILE = Paths.get("D:\\ae\\Config\\autoexchange.json");
+    private static final Path STATE_FILE = AppPaths.config().resolve("autoexchange.json");
 
     /** Задержка первого обмена после включения галочки — защита от мисклика. */
     private static final long FIRST_DELAY_MS = 5_000;

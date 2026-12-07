@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit;
  */
 public class RemoteExecutor {
 
-    private static final String PSEXEC_PATH = "D:\\ae\\Utils\\PSTools\\PsExec.exe";
+    private static final String PSEXEC_PATH = AppPaths.psexec().toString();
     private static final int DEFAULT_TIMEOUT_SECONDS = 120;
 
     /**

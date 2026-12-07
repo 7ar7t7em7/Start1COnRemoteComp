@@ -861,7 +861,7 @@ public class ExchangeService {
         String sourcePath = null;
         String targetPath = null;
 
-        File tempDir = new File("D:\\ae\\Temp");
+        File tempDir = AppPaths.temp().toFile();
         if (!tempDir.exists() && !tempDir.mkdirs()) {
             AppLogger.error("Этап 1/5: не удалось создать временную папку: " + tempDir.getAbsolutePath());
             return 0;

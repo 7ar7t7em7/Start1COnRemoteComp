@@ -18,7 +18,7 @@ import javafx.scene.control.ListCell;
 
 public class AppLogger {
 
-	private static final String LOG_DIR = "D:\\ae\\Logs";
+	private static final String LOG_DIR = AppPaths.logs().toString();
 	private static final SimpleDateFormat DATE_FORMAT = new SimpleDateFormat("yyyy-MM-dd");
 	private static final SimpleDateFormat TIME_FORMAT = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
 	private static final int MAX_LOG_LINES = 1000;

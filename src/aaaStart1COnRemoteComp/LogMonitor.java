@@ -208,7 +208,7 @@ public class LogMonitor {
 	// Вспомогательный метод для скачивания лога
 	private static File downloadLog(SmbFileTransfer transfer, String remoteShare, String logFileName) {
 	    try {
-	        File localDir = new File("D:\\ae\\Logs");
+	        File localDir = AppPaths.logs().toFile();
 	        if (!localDir.exists()) localDir.mkdirs();
 	        String localPath = localDir.getAbsolutePath() + File.separator + logFileName;
 	        transfer.download(remoteShare, logFileName, localPath);

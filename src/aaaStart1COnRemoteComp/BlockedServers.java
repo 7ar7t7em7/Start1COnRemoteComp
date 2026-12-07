@@ -10,7 +10,6 @@ import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -23,7 +22,7 @@ import java.util.Map;
  */
 public final class BlockedServers {
 
-    private static final Path FILE = Paths.get("D:\\ae\\Config\\blocked.json");
+    private static final Path FILE = AppPaths.config().resolve("blocked.json");
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Type TYPE = new TypeToken<Map<String, String>>() {}.getType();
     private static final Map<String, String> BLOCKED = new LinkedHashMap<>();
