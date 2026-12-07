@@ -37,6 +37,7 @@ public class ServerEditDialog {
     private CheckBox usePsExecCheckBox;
     private TextField shareNameField; // НОВОЕ ПОЛЕ: Имя шары
     private TextField networkPathField; // Сетевой путь к папке PC
+    private TextField intervalField; // Интервал автообмена в минутах
 
     public ServerEditDialog(Stage owner, ServerInfo server, boolean readOnly, List<String> possibleParents) {
         this(owner, server, readOnly, possibleParents, true);
@@ -78,6 +79,8 @@ public class ServerEditDialog {
         smbPasswordField = new PasswordField(); smbPasswordField.setMaxWidth(Double.MAX_VALUE);
         shareNameField = new TextField(); shareNameField.setMaxWidth(Double.MAX_VALUE); // Инициализация поля шары
         networkPathField = new TextField(); networkPathField.setMaxWidth(Double.MAX_VALUE);
+        intervalField = new TextField(); intervalField.setMaxWidth(Double.MAX_VALUE);
+        intervalField.setPromptText("пусто = " + ServerInfo.DEFAULT_INTERVAL_MINUTES + " мин");
         
         grid.add(new Label("Наименование:"), 0, 0);   grid.add(nameField, 1, 0);
         grid.add(new Label("Имя компьютера:"), 0, 1); grid.add(computerNameField, 1, 1);
@@ -96,6 +99,7 @@ public class ServerEditDialog {
 
         grid.add(centralCheckBox, 1, 12);
         grid.add(usePsExecCheckBox, 1, 13);
+        grid.add(new Label("Интервал обмена (мин):"), 0, 14); grid.add(intervalField, 1, 14);
 
         Button okButton = new Button("OK");
         Button cancelButton = new Button("Отмена");
@@ -112,7 +116,7 @@ public class ServerEditDialog {
         buttons.setPadding(new Insets(10, 10, 10, 10));
 
         javafx.scene.layout.VBox root = new javafx.scene.layout.VBox(grid, buttons);
-        Scene scene = new Scene(root, 480, 520); // Увеличили высоту
+        Scene scene = new Scene(root, 480, 560); // Увеличили высоту
         stage.setScene(scene);
         
         scene.getAccelerators().put(new KeyCodeCombination(KeyCode.ESCAPE), () -> stage.close());
@@ -135,6 +139,7 @@ public class ServerEditDialog {
             smbPasswordField.setEditable(false);
             shareNameField.setEditable(false);
             networkPathField.setEditable(false);
+            intervalField.setEditable(false);
         }
 
         if (server != null) {
@@ -152,6 +157,8 @@ public class ServerEditDialog {
             usePsExecCheckBox.setSelected(server.isUsePsExec());
             shareNameField.setText(server.getShareName()); // Загружаем имя шары
             networkPathField.setText(server.getNetworkPath());
+            intervalField.setText(server.getIntervalMinutes() > 0
+                    ? String.valueOf(server.getIntervalMinutes()) : "");
         }
     }
 
@@ -161,7 +168,20 @@ public class ServerEditDialog {
         if (nameField.getText() == null || nameField.getText().isBlank()) error += "Не заполнено наименование.\n";
         if (computerNameField.getText() == null || computerNameField.getText().isBlank()) error += "Не заполнено имя компьютера.\n";
         if (ipField.getText() == null || ipField.getText().isBlank()) error += "Не заполнен IP-адрес.\n";
-        
+
+        String intervalText = intervalField.getText() == null ? "" : intervalField.getText().trim();
+        if (!intervalText.isEmpty()) {
+            try {
+                int minutes = Integer.parseInt(intervalText);
+                if (minutes < 1 || minutes > 1440) {
+                    error += "Интервал обмена должен быть от 1 до 1440 минут "
+                            + "(пусто — " + ServerInfo.DEFAULT_INTERVAL_MINUTES + " мин).\n";
+                }
+            } catch (NumberFormatException e) {
+                error += "Интервал обмена должен быть целым числом минут.\n";
+            }
+        }
+
         if (error.isEmpty()) return true;
         
         Alert alert = new Alert(Alert.AlertType.ERROR);
@@ -187,6 +207,20 @@ public class ServerEditDialog {
         s.setUsePsExec(usePsExecCheckBox.isSelected());
         s.setShareName(shareNameField.getText()); // Сохраняем имя шары
         s.setNetworkPath(networkPathField.getText());
+        s.setIntervalMinutes(readIntervalMinutes());
+    }
+
+    /** Пустое поле — 0, то есть интервал по умолчанию. */
+    private int readIntervalMinutes() {
+        String text = intervalField.getText();
+        if (text == null || text.isBlank()) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(text.trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     public boolean isOkClicked() { return okClicked; }

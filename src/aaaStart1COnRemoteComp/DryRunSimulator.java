@@ -98,10 +98,12 @@ public class DryRunSimulator {
         center = findCenter(servers);
         peripheries = collectPeripheries(servers, center);
         initSchedule();
+        validateSchedule();
 
         System.out.println("Сухой прогон: ЦБ «" + center.getName() + "», ПБ " + peripheries.size()
                 + ", горизонт " + formatDuration(settings.getHorizonMinutes() * 60L)
-                + ", интервал " + settings.getIntervalMinutes() + " мин, seed " + settings.getSeed());
+                + ", интервал по умолчанию " + settings.getIntervalMinutes() + " мин, seed "
+                + settings.getSeed());
         System.out.println("Каталог результатов: " + settings.getOutputDir().toAbsolutePath());
 
         LocalDateTime runStartedAt = LocalDateTime.now();
@@ -179,7 +181,12 @@ public class DryRunSimulator {
                 continue;
             }
             if (normalize(server.getParentName()).equalsIgnoreCase(normalize(center.getName()))) {
-                result.add(new PbSchedule(server, index++));
+                PbSchedule pb = new PbSchedule(server, index++);
+                // Интервал — из карточки ПБ; если не задан, действует --interval.
+                int minutes = server.getIntervalMinutes() > 0
+                        ? server.getIntervalMinutes() : settings.getIntervalMinutes();
+                pb.intervalSeconds = minutes * 60L;
+                result.add(pb);
             }
         }
         if (result.isEmpty()) {
@@ -194,14 +201,25 @@ public class DryRunSimulator {
      * чтобы прогон начинался с ровного ритма, а не с одновременного всплеска.
      */
     private void initSchedule() {
-        long intervalSeconds = settings.getIntervalMinutes() * 60L;
         int count = peripheries.size();
         for (PbSchedule pb : peripheries) {
             long offset = settings.isStaggeredStart()
-                    ? intervalSeconds * (pb.index + 1) / count
-                    : intervalSeconds;
+                    ? pb.intervalSeconds * (pb.index + 1) / count
+                    : pb.intervalSeconds;
             pb.nextDue = offset;
-            pb.lastDone = offset - intervalSeconds;
+            pb.lastDone = offset - pb.intervalSeconds;
+        }
+    }
+
+    /** Окно батча должно быть меньше интервала каждой ПБ, иначе батчи не закрываются. */
+    private void validateSchedule() throws IOException {
+        long windowSeconds = settings.getBatchWindowMinutes() * 60L;
+        for (PbSchedule pb : peripheries) {
+            if (pb.intervalSeconds <= windowSeconds) {
+                throw new IOException("Окно батча (" + settings.getBatchWindowMinutes()
+                        + " мин) должно быть меньше интервала ПБ «" + pb.name() + "» ("
+                        + pb.intervalSeconds / 60 + " мин). Уменьшите --batch или увеличьте интервал.");
+            }
         }
     }
 
@@ -213,7 +231,7 @@ public class DryRunSimulator {
 
         report.event(new DryRunEvent(0, "RUN_START", center.getName(), "",
                 "горизонт " + formatDuration(horizonSeconds)
-                        + ", интервал " + settings.getIntervalMinutes() + " мин"
+                        + ", интервал по умолчанию " + settings.getIntervalMinutes() + " мин"
                         + ", окно батча " + settings.getBatchWindowMinutes() + " мин"
                         + ", seed " + settings.getSeed()));
         report.blankLine();
@@ -277,7 +295,6 @@ public class DryRunSimulator {
 
     /** Обслуживание батча: одна выгрузка ЦБ, ПБ, одна загрузка ЦБ. */
     private void processBatch(Batch batch) throws IOException {
-        long intervalSeconds = settings.getIntervalMinutes() * 60L;
         batch.pbs.sort(Comparator.comparingLong(pb -> pb.nextDue));
         int count = batch.pbs.size();
         batchNumber++;
@@ -347,7 +364,7 @@ public class DryRunSimulator {
             pb.lastDone = loadEnd;
             // Плановая сетка: следующий срок считается от планового, а не от завершения,
             // иначе каждый цикл добавляет к интервалу собственную длительность.
-            pb.nextDue = due + intervalSeconds;
+            pb.nextDue = due + pb.intervalSeconds;
             pb.inBatch = false;
 
             totalDelaySeconds += delay;
@@ -436,8 +453,13 @@ public class DryRunSimulator {
         report.note("Горизонт: " + formatDuration(settings.getHorizonMinutes() * 60L)
                 + " (" + settings.getHorizonMinutes() + " мин)");
         report.note("Интервал обмена: " + settings.getIntervalMinutes()
-                + " мин; окно батча: " + settings.getBatchWindowMinutes()
+                + " мин по умолчанию (индивидуальный — из карточки ПБ); окно батча: "
+                + settings.getBatchWindowMinutes()
                 + " мин; параллельных операций ПБ: " + settings.getMaxParallelPeripheryOperations());
+        String customIntervals = customIntervals();
+        if (!customIntervals.isEmpty()) {
+            report.note("Индивидуальные интервалы: " + customIntervals);
+        }
         report.note("Оценки длительностей: запуск конфигуратора " + settings.getConfiguratorLaunchSeconds()
                 + " с, выгрузка ЦБ " + settings.getCenterUnloadSeconds()
                 + " с, загрузка в ПБ " + settings.getPeripheryLoadSeconds()
@@ -449,11 +471,13 @@ public class DryRunSimulator {
 
     private String buildSummary() {
         long horizonSeconds = settings.getHorizonMinutes() * 60L;
-        long intervalSeconds = settings.getIntervalMinutes() * 60L;
         int exchanges = totalExchanges();
         int runs = centerUnloadRuns + centerLoadRuns + peripheryLoadRuns + peripheryUnloadRuns;
         long centerBusy = centerUnloadBusySeconds + centerLoadBusySeconds;
-        int plannedPerPeriphery = (int) (horizonSeconds / intervalSeconds);
+        int plannedTotal = 0;
+        for (PbSchedule pb : peripheries) {
+            plannedTotal += (int) (horizonSeconds / pb.intervalSeconds);
+        }
 
         StringBuilder sb = new StringBuilder();
         sb.append("Сухой прогон расписания обменов — сводка\n");
@@ -463,17 +487,17 @@ public class DryRunSimulator {
         sb.append("ЦБ: «").append(center.getName()).append("»\n");
         sb.append("Периферийных баз: ").append(peripheries.size()).append('\n');
         sb.append("Горизонт: ").append(formatDuration(horizonSeconds)).append('\n');
-        sb.append("Интервал обмена: ").append(settings.getIntervalMinutes()).append(" мин\n");
+        sb.append("Интервал по умолчанию: ").append(settings.getIntervalMinutes()).append(" мин\n");
         sb.append("Окно батча: ").append(settings.getBatchWindowMinutes()).append(" мин\n");
         sb.append("Seed: ").append(settings.getSeed()).append("\n\n");
 
         sb.append("Обмены\n------\n");
         sb.append("Всего обменов: ").append(exchanges).append('\n');
-        sb.append("План (горизонт / интервал): ").append(plannedPerPeriphery)
-                .append(" на ПБ, ").append(plannedPerPeriphery * peripheries.size()).append(" всего\n");
+        sb.append("План по интервалам ПБ: ").append(plannedTotal).append(" обменов\n");
         sb.append("По периферийным базам:\n");
         for (PbSchedule pb : peripheries) {
-            sb.append("  ").append(pbLabel(pb)).append(": ").append(pb.exchanges).append(" обменов");
+            sb.append("  ").append(pbLabel(pb)).append(": ").append(pb.exchanges).append(" обменов")
+                    .append("; интервал ").append(pb.intervalSeconds / 60).append(" мин");
             if (pb.exchanges > 0) {
                 long gaps = pb.exchanges - 1;
                 sb.append("; интервал средний ").append(gaps > 0 ? formatDuration(pb.totalGap / gaps) : "—")
@@ -554,6 +578,23 @@ public class DryRunSimulator {
                     .append(": операция начата до конца горизонта.\n");
         }
         sb.append("Повторный запуск с тем же seed даёт те же CSV-события и эту сводку.\n");
+        return sb.toString();
+    }
+
+    /** ПБ, у которых интервал в карточке отличается от значения по умолчанию. */
+    private String customIntervals() {
+        long defaultSeconds = settings.getIntervalMinutes() * 60L;
+        StringBuilder sb = new StringBuilder();
+        for (PbSchedule pb : peripheries) {
+            if (pb.intervalSeconds == defaultSeconds) {
+                continue;
+            }
+            if (sb.length() > 0) {
+                sb.append(", ");
+            }
+            sb.append("«").append(pb.name()).append("» — ")
+                    .append(pb.intervalSeconds / 60).append(" мин");
+        }
         return sb.toString();
     }
 
@@ -639,6 +680,7 @@ public class DryRunSimulator {
         private final ServerInfo info;
         private final int index;
         private long nextDue;
+        private long intervalSeconds;
         private long lastDone;
         private boolean inBatch;
         private int exchanges;

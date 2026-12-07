@@ -45,6 +45,12 @@ public class ServerInfo {
     
     private String networkPath = "";
 
+    /** Интервал автообмена в минутах; 0 — использовать значение по умолчанию. */
+    private int intervalMinutes;
+
+    /** Значение интервала по умолчанию, если в карточке ПБ ничего не задано. */
+    public static final int DEFAULT_INTERVAL_MINUTES = 30;
+
     // ===== Конструкторы =====
 
     /** Пустой конструктор (нужен для фреймворков и удобства) */
@@ -152,6 +158,20 @@ ensureId();
 
     public void setNetworkPath(String networkPath) {
         this.networkPath = networkPath == null ? "" : networkPath;
+    }
+
+    /** Интервал автообмена в минутах; 0 — не задан (действует значение по умолчанию). */
+    public int getIntervalMinutes() {
+        return intervalMinutes;
+    }
+
+    public void setIntervalMinutes(int intervalMinutes) {
+        this.intervalMinutes = intervalMinutes;
+    }
+
+    /** Интервал для планировщика: значение из карточки или 30 минут по умолчанию. */
+    public int getEffectiveIntervalMinutes() {
+        return intervalMinutes > 0 ? intervalMinutes : DEFAULT_INTERVAL_MINUTES;
     }
 
     // ===== Удобные методы =====

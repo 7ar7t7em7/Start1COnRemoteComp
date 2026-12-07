@@ -22,9 +22,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * Автообмен выбранных периферийных баз.
  *
  * Планировщик работает в отдельном daemon-потоке, пока открыто приложение.
- * Раз в 30 минут запускает для каждой включённой ПБ полный обмен
- * (выгрузка ЦБ → загрузка ПБ → выгрузка ПБ → загрузка ЦБ), строго по одной
- * базе за раз. Выбор ПБ хранится в {@code D:\ae\Config\autoexchange.json}.
+ * Для каждой включённой ПБ запускает полный обмен (выгрузка ЦБ → загрузка ПБ →
+ * выгрузка ПБ → загрузка ЦБ), строго по одной базе за раз. Интервал берётся
+ * из карточки ПБ (поле «Интервал обмена»), если не задан — 30 минут.
+ * Выбор ПБ хранится в {@code D:\ae\Config\autoexchange.json}.
  *
  * Поведение при ошибках зависит от этапа: сбои этапов 1–3 повторяются через
  * 5 минут (не более 3 раз подряд), сбой этапа 4 — только в следующем цикле.
@@ -35,8 +36,6 @@ public class AutoExchangeManager {
 
     /** Задержка первого обмена после включения галочки — защита от мисклика. */
     private static final long FIRST_DELAY_MS = 5_000;
-    /** Обычный интервал автообмена. */
-    private static final long INTERVAL_MS = 30 * 60 * 1000;
     /** Быстрый повтор при сбоях этапов 1–3. */
     private static final long QUICK_RETRY_MS = 5 * 60 * 1000;
     private static final int MAX_QUICK_RETRIES = 3;
@@ -46,7 +45,10 @@ public class AutoExchangeManager {
     private final Runnable uiRefresh;
     private final Path stateFile;
     private final Set<String> enabledIds = ConcurrentHashMap.newKeySet();
-    private final Map<String, Long> nextAttemptAt = new ConcurrentHashMap<>();
+    /** Время последнего успешного обмена ПБ; срок считается как «оно + интервал из карточки». */
+    private final Map<String, Long> lastSuccessAt = new ConcurrentHashMap<>();
+    /** Время ближайшей попытки после ошибки или после включения галочки. */
+    private final Map<String, Long> retryAt = new ConcurrentHashMap<>();
     private final Map<String, Integer> quickRetries = new ConcurrentHashMap<>();
 
     private volatile List<ServerInfo> servers = List.of();
@@ -85,7 +87,7 @@ public class AutoExchangeManager {
                 ServerInfo server = findById(id.trim());
                 if (server != null && !server.isCentral()) {
                     enabledIds.add(server.getId());
-                    nextAttemptAt.put(server.getId(), System.currentTimeMillis() + FIRST_DELAY_MS);
+                    retryAt.put(server.getId(), System.currentTimeMillis() + FIRST_DELAY_MS);
                 }
             }
             if (!enabledIds.isEmpty()) {
@@ -105,8 +107,8 @@ public class AutoExchangeManager {
         schedulerThread = new Thread(this::schedulerLoop, "AutoExchangeScheduler");
         schedulerThread.setDaemon(true);
         schedulerThread.start();
-        AppLogger.info("Автообмен: планировщик запущен (интервал 30 мин, выбранных ПБ: "
-                + enabledIds.size() + ")");
+        AppLogger.info("Автообмен: планировщик запущен (интервал — из карточки ПБ, по умолчанию "
+                + ServerInfo.DEFAULT_INTERVAL_MINUTES + " мин; выбранных ПБ: " + enabledIds.size() + ")");
     }
 
     public boolean isEnabled(ServerInfo server) {
@@ -130,13 +132,14 @@ public class AutoExchangeManager {
         String id = server.getId();
         if (enabled) {
             enabledIds.add(id);
-            nextAttemptAt.put(id, System.currentTimeMillis() + FIRST_DELAY_MS);
+            retryAt.put(id, System.currentTimeMillis() + FIRST_DELAY_MS);
             quickRetries.remove(id);
             AppLogger.milestone("АВТООБМЕН: ПБ «" + server.getName()
                     + "» включена; первый обмен через 5 секунд (снимите галочку, чтобы отменить)");
         } else {
             enabledIds.remove(id);
-            nextAttemptAt.remove(id);
+            retryAt.remove(id);
+            lastSuccessAt.remove(id);
             quickRetries.remove(id);
             AppLogger.info("АВТООБМЕН: ПБ «" + server.getName() + "» выключена");
         }
@@ -150,7 +153,8 @@ public class AutoExchangeManager {
         }
         String names = enabledNames();
         enabledIds.clear();
-        nextAttemptAt.clear();
+        retryAt.clear();
+        lastSuccessAt.clear();
         quickRetries.clear();
         save();
         AppLogger.milestone("АВТООБМЕН: остановлен для всех ПБ: " + names);
@@ -189,7 +193,16 @@ public class AutoExchangeManager {
             if (BlockedServers.isBlocked(server)) {
                 continue;
             }
-            long due = nextAttemptAt.getOrDefault(id, 0L);
+            // Срок читаем из карточки ПБ при каждой проверке: изменение интервала
+            // в карточке действует сразу, без ожидания следующего цикла.
+            long due;
+            Long retry = retryAt.get(id);
+            if (retry != null) {
+                due = retry;
+            } else {
+                Long lastSuccess = lastSuccessAt.get(id);
+                due = lastSuccess == null ? 0L : lastSuccess + intervalMs(server);
+            }
             if (due <= now && due < earliest) {
                 earliest = due;
                 next = server;
@@ -209,7 +222,7 @@ public class AutoExchangeManager {
             return;
         }
         // Страховка от частого повтора, если выполнение прервётся исключением.
-        nextAttemptAt.put(id, System.currentTimeMillis() + QUICK_RETRY_MS);
+        retryAt.put(id, System.currentTimeMillis() + QUICK_RETRY_MS);
 
         ServerInfo central = findCentral(peripheral);
         if (central == null) {
@@ -233,10 +246,11 @@ public class AutoExchangeManager {
 
             quickRetries.remove(id);
             if (enabledIds.contains(id)) {
-                nextAttemptAt.put(id, System.currentTimeMillis() + INTERVAL_MS);
+                lastSuccessAt.put(id, System.currentTimeMillis());
             }
+            retryAt.remove(id);
             AppLogger.milestone("АВТООБМЕН: ПБ «" + peripheral.getName()
-                    + "» — успешно завершён; следующий через 30 минут");
+                    + "» — успешно завершён; следующий через " + intervalMinutes(peripheral) + " мин");
         } catch (Exception e) {
             scheduleFailure(peripheral, "исключение: " + e.getMessage(), lastStage(peripheral));
         } finally {
@@ -255,6 +269,15 @@ public class AutoExchangeManager {
         return message != null && message.contains("Уже выполняется другой обмен");
     }
 
+    /** Интервал автообмена ПБ в миллисекундах (из карточки, иначе 30 минут). */
+    private static long intervalMs(ServerInfo server) {
+        return server.getEffectiveIntervalMinutes() * 60_000L;
+    }
+
+    private static int intervalMinutes(ServerInfo server) {
+        return server.getEffectiveIntervalMinutes();
+    }
+
     /**
      * Планирует следующую попытку с учётом этапа сбоя.
      * Этапы 1–3 — быстрый повтор (до 3 раз), этап 4 — только следующий цикл.
@@ -265,18 +288,18 @@ public class AutoExchangeManager {
             AppLogger.warn("АВТООБМЕН: ПБ «" + peripheral.getName()
                     + "» заблокирована и требует ручного вмешательства: "
                     + BlockedServers.reason(peripheral));
-            nextAttemptAt.remove(id);
+            retryAt.remove(id);
             uiRefresh.run();
             return;
         }
         int retries = quickRetries.merge(id, 1, Integer::sum);
         boolean quick = stage != ExchangeStage.LOAD_TO_CENTER && retries <= MAX_QUICK_RETRIES;
-        long delay = quick ? QUICK_RETRY_MS : INTERVAL_MS;
+        long delay = quick ? QUICK_RETRY_MS : intervalMs(peripheral);
         // ПБ могли выключить, пока шёл обмен: тогда следующий срок не нужен.
         if (enabledIds.contains(id)) {
-            nextAttemptAt.put(id, System.currentTimeMillis() + delay);
+            retryAt.put(id, System.currentTimeMillis() + delay);
         } else {
-            nextAttemptAt.remove(id);
+            retryAt.remove(id);
         }
 
         StringBuilder text = new StringBuilder("АВТООБМЕН: ПБ «").append(peripheral.getName())
@@ -285,7 +308,8 @@ public class AutoExchangeManager {
             text.append(" на этапе ").append(stageLabel(stage));
         }
         text.append(": ").append(message == null || message.isBlank() ? "без описания" : message);
-        text.append(". Следующая попытка через ").append(quick ? "5 минут" : "30 минут")
+        text.append(". Следующая попытка через ")
+                .append(quick ? "5 минут" : intervalMinutes(peripheral) + " минут")
                 .append(quick ? " (быстрый повтор " + retries + " из " + MAX_QUICK_RETRIES + ")" : "");
         AppLogger.warn(text.toString());
         uiRefresh.run();
