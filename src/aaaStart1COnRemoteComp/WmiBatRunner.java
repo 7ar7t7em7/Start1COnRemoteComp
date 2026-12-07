@@ -311,6 +311,77 @@ public class WmiBatRunner {
         return Long.parseLong(kernel.group(1)) + Long.parseLong(user.group(1));
     }
 
+    /** Снимок процесса для наблюдения за зависанием. */
+    public static final class ProcessMetrics {
+        public final long pid;
+        public final long cpu100ns;
+        public final long workingSet;
+        public final long pageFileUsage;
+        public final int threads;
+        public final int handles;
+        public final long readBytes;
+        public final long writeBytes;
+
+        public ProcessMetrics(long pid, long cpu100ns, long workingSet, long pageFileUsage,
+                int threads, int handles, long readBytes, long writeBytes) {
+            this.pid = pid;
+            this.cpu100ns = cpu100ns;
+            this.workingSet = workingSet;
+            this.pageFileUsage = pageFileUsage;
+            this.threads = threads;
+            this.handles = handles;
+            this.readBytes = readBytes;
+            this.writeBytes = writeBytes;
+        }
+    }
+
+    /** Текущие метрики процесса; null, если процесс не найден. */
+    public ProcessMetrics getProcessMetrics(long pid) throws IOException, InterruptedException {
+        String script =
+                "$ErrorActionPreference = 'Stop'\n" +
+                "$secure = ConvertTo-SecureString $env:WMI_PASSWORD -AsPlainText -Force\n" +
+                "$credential = New-Object System.Management.Automation.PSCredential($env:WMI_USERNAME, $secure)\n" +
+                "$p = Get-WmiObject -ComputerName $env:WMI_HOST -Credential $credential " +
+                "-Class Win32_Process -Filter ('ProcessId=' + $env:WMI_PROCESS_ID) -ErrorAction Stop\n" +
+                "if ($p) {\n" +
+                "Write-Output ('PID=' + $p.ProcessId)\n" +
+                "Write-Output ('CPU=' + ([int64]$p.KernelModeTime + [int64]$p.UserModeTime))\n" +
+                "Write-Output ('WS=' + $p.WorkingSetSize)\n" +
+                "Write-Output ('PF=' + $p.PageFileUsage)\n" +
+                "Write-Output ('TH=' + $p.ThreadCount)\n" +
+                "Write-Output ('HD=' + $p.HandleCount)\n" +
+                "Write-Output ('RB=' + $p.ReadTransferCount)\n" +
+                "Write-Output ('WB=' + $p.WriteTransferCount)\n" +
+                "} else { Write-Output 'PID=-1' }\n";
+        List<String> commandLine = powerShellCommand(script);
+        ProcessBuilder builder = new ProcessBuilder(commandLine);
+        builder.environment().put("WMI_HOST", host);
+        builder.environment().put("WMI_USERNAME", username);
+        builder.environment().put("WMI_PASSWORD", password);
+        builder.environment().put("WMI_PROCESS_ID", Long.toString(pid));
+        String output = executeAndRead(builder, 20,
+                "Превышен таймаут получения состояния процесса (20 сек)");
+
+        long parsedPid = parseLongValue(output, "PID");
+        if (parsedPid <= 0) {
+            return null;
+        }
+        return new ProcessMetrics(parsedPid,
+                parseLongValue(output, "CPU"),
+                parseLongValue(output, "WS"),
+                parseLongValue(output, "PF"),
+                (int) parseLongValue(output, "TH"),
+                (int) parseLongValue(output, "HD"),
+                parseLongValue(output, "RB"),
+                parseLongValue(output, "WB"));
+    }
+
+    private static long parseLongValue(String output, String key) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile(key + "=(-?\\d+)").matcher(output);
+        return m.find() ? Long.parseLong(m.group(1)) : 0;
+    }
+
     /** Завершает процесс по PID. Возвращает true, если завершение принято WMI. */
     public boolean terminateProcess(long pid) throws IOException, InterruptedException {
         if (requiresPowerShell()) {

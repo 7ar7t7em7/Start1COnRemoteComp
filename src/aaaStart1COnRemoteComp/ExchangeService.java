@@ -169,19 +169,28 @@ public class ExchangeService {
                 AppLogger.info("Попытка выгрузки " + attempt + " из " + MAX_RETRIES
                         + "; лог: " + logFileName);
 
-                String busy = HangGuard.checkNoRunning(centralServer);
+                ServerInfo subject = monitoredSubject(targets);
+                String busy = HangGuard.checkNoRunning(centralServer, subject);
                 if (busy != null) {
                     AppLogger.error("Выгрузка из центра отменена: " + busy);
                     return new ExchangeResult(false, busy);
                 }
 
-                RemoteExecutor.ExecutionResult execResult = RemoteExecutor.execute(centralServer, "c:\\\\ae\\\\unload.bat");
+                HangGuard guard = HangGuard.start(centralServer, subject, "выгрузка ЦБ",
+                        transfer, logShare, logFileName);
+                RemoteExecutor.ExecutionResult execResult;
+                try {
+                    execResult = RemoteExecutor.execute(centralServer, "c:\\\\ae\\\\unload.bat");
+                } catch (Exception e) {
+                    if (guard != null) {
+                        guard.stop();
+                    }
+                    throw e;
+                }
                 AppLogger.info("Результат запуска BAT: " + execResult.getShortString());
                 markProcess(st, execResult);
                 st.mark("ожидание лога");
 
-                HangGuard guard = HangGuard.start(centralServer, execResult.getPid(),
-                        transfer, logShare, logFileName);
                 try {
                     boolean logStarted = LogMonitor.waitForLogCreation(transfer, logShare, logFileName, guard == null ? 15 : 45, guard);
                     if (!logStarted) {
@@ -341,19 +350,27 @@ public class ExchangeService {
                 AppLogger.info("Попытка выгрузки " + attempt + " из " + MAX_RETRIES
                         + "; лог: " + logFileName);
 
-                String busy = HangGuard.checkNoRunning(peripheralServer);
+                String busy = HangGuard.checkNoRunning(peripheralServer, peripheralServer);
                 if (busy != null) {
                     AppLogger.error("Выгрузка из периферии отменена: " + busy);
                     return new ExchangeResult(false, busy);
                 }
 
-                RemoteExecutor.ExecutionResult execResult = RemoteExecutor.execute(peripheralServer, "c:\\\\ae\\\\unload.bat");
+                HangGuard guard = HangGuard.start(peripheralServer, peripheralServer, "выгрузка ПБ",
+                        transfer, logShare, logFileName);
+                RemoteExecutor.ExecutionResult execResult;
+                try {
+                    execResult = RemoteExecutor.execute(peripheralServer, "c:\\\\ae\\\\unload.bat");
+                } catch (Exception e) {
+                    if (guard != null) {
+                        guard.stop();
+                    }
+                    throw e;
+                }
                 AppLogger.info("Результат запуска BAT: " + execResult.getShortString());
                 markProcess(st, execResult);
                 st.mark("ожидание лога");
 
-                HangGuard guard = HangGuard.start(peripheralServer, execResult.getPid(),
-                        transfer, logShare, logFileName);
                 try {
                     boolean logStarted = LogMonitor.waitForLogCreation(transfer, logShare, logFileName, guard == null ? 15 : 45, guard);
                     if (!logStarted) {
@@ -505,19 +522,27 @@ public class ExchangeService {
                 AppLogger.info("Попытка загрузки в центр " + attempt + " из " + MAX_RETRIES
                         + "; лог: " + logFileName);
 
-                String busy = HangGuard.checkNoRunning(centralServer);
+                String busy = HangGuard.checkNoRunning(centralServer, peripheralServer);
                 if (busy != null) {
                     AppLogger.error("Загрузка в центр отменена: " + busy);
                     return new ExchangeResult(false, busy);
                 }
 
-                RemoteExecutor.ExecutionResult execResult = RemoteExecutor.execute(centralServer, "c:\\\\ae\\\\unload.bat");
+                HangGuard guard = HangGuard.start(centralServer, peripheralServer, "загрузка ЦБ",
+                        transfer, logShare, logFileName);
+                RemoteExecutor.ExecutionResult execResult;
+                try {
+                    execResult = RemoteExecutor.execute(centralServer, "c:\\\\ae\\\\unload.bat");
+                } catch (Exception e) {
+                    if (guard != null) {
+                        guard.stop();
+                    }
+                    throw e;
+                }
                 AppLogger.info("Результат запуска BAT: " + execResult.getShortString());
                 markProcess(st, execResult);
                 st.mark("ожидание лога");
 
-                HangGuard guard = HangGuard.start(centralServer, execResult.getPid(),
-                        transfer, logShare, logFileName);
                 try {
                     boolean logStarted = LogMonitor.waitForLogCreation(transfer, logShare, logFileName, 60, guard);
                     if (!logStarted) {
@@ -729,19 +754,27 @@ public class ExchangeService {
 
                 AppLogger.info("Загружены unload.bat и aeparams.prm; Попытка загрузки " + attempt + " из " + MAX_RETRIES);
 
-                String busy = HangGuard.checkNoRunning(peripheralServer);
+                String busy = HangGuard.checkNoRunning(peripheralServer, peripheralServer);
                 if (busy != null) {
                     AppLogger.error("Загрузка в периферию отменена: " + busy);
                     return new ExchangeResult(false, busy);
                 }
 
-                RemoteExecutor.ExecutionResult execResult = RemoteExecutor.execute(peripheralServer, "c:\\ae\\unload.bat");
+                HangGuard guard = HangGuard.start(peripheralServer, peripheralServer, "загрузка ПБ",
+                        transfer, logShare, logFileName);
+                RemoteExecutor.ExecutionResult execResult;
+                try {
+                    execResult = RemoteExecutor.execute(peripheralServer, "c:\\ae\\unload.bat");
+                } catch (Exception e) {
+                    if (guard != null) {
+                        guard.stop();
+                    }
+                    throw e;
+                }
                 AppLogger.info("Результат запуска BAT: " + execResult.getShortString());
                 markProcess(st, execResult);
                 st.mark("ожидание лога");
 
-                HangGuard guard = HangGuard.start(peripheralServer, execResult.getPid(),
-                        transfer, logShare, logFileName);
                 try {
                     boolean logStarted = LogMonitor.waitForLogCreation(transfer, logShare, logFileName, guard == null ? 10 : 45, guard);
                     if (!logStarted) {
@@ -794,6 +827,19 @@ public class ExchangeService {
             AppLogger.popOperationId();
             AppLogger.setContextDbSign(previousContext);
         }
+    }
+
+    /** ПБ, для которой ведётся наблюдение за зависанием (SMP/XXX), либо первая из списка. */
+    private static ServerInfo monitoredSubject(List<ServerInfo> targets) {
+        if (targets == null || targets.isEmpty()) {
+            return null;
+        }
+        for (ServerInfo target : targets) {
+            if (HangGuard.isMonitored(target)) {
+                return target;
+            }
+        }
+        return targets.get(0);
     }
 
     /**

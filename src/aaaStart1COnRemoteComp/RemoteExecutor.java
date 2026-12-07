@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit;
 public class RemoteExecutor {
 
     private static final String PSEXEC_PATH = AppPaths.psexec().toString();
-    private static final int DEFAULT_TIMEOUT_SECONDS = 120;
+    private static final int DEFAULT_TIMEOUT_SECONDS = 15 * 60;
 
     /**
      * Результат выполнения удалённой команды.
