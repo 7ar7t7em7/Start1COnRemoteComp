@@ -2,6 +2,7 @@ package aaaStart1COnRemoteComp;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Наблюдение за процессом 1С во время обмена.
@@ -9,13 +10,23 @@ import java.util.List;
  * <p>Включено для всех периферийных баз. Сторож запускается <b>до</b> запуска
  * 1С (поэтому работает и с WMI, и с PsExec), находит процесс по имени из
  * {@code program1CPath} и пути к базе, раз в 15 секунд пишет снимок в
- * {@code hangwatch_*.csv} и, если операция идёт больше 5 минут, завершает
- * процесс и блокирует ПБ до ручного снятия блокировки.
+ * {@code hangwatch_*.csv} и завершает процесс, если операция идёт больше
+ * 5 минут или если нет прогресса 90 секунд: не растут ни лог 1С, ни
+ * процессорное время, ни счётчики ввода-вывода. Прогресс оценивается по
+ * метрикам WMI; если они недоступны, работает только лимит 5 минут.
+ * После kill ПБ блокируется до ручного снятия блокировки.
  */
 public final class HangGuard {
 
     /** Жёсткий лимит операции: дольше — kill и блокировка ПБ. */
     private static final long KILL_AFTER_MS = 5 * 60 * 1000L;
+    /**
+     * Нет прогресса дольше этого — kill раньше жёсткого лимита. Прогрессом
+     * считается рост лога, CPU или счётчиков ввода-вывода.
+     */
+    private static final long NO_PROGRESS_MS = 90_000L;
+    /** Предупреждение в журнал, когда прогресса нет дольше этого. */
+    private static final long STALL_WARN_MS = 60_000L;
     /** Период снятия метрик. */
     private static final long POLL_MS = 15_000L;
     /** Первая пауза после запуска, чтобы процесс успел появиться. */
@@ -39,6 +50,15 @@ public final class HangGuard {
     private volatile WmiBatRunner.ProcessMetrics lastMetrics;
     private boolean noMatchLogged;
     private boolean noProcessLogged;
+
+    /** Предыдущий размер лога, CPU (100 нс) и суммарный I/O для оценки прогресса. */
+    private long prevLogSize = -1;
+    private long prevCpu = -1;
+    private long prevIo = -1;
+    /** Момент последнего замеченного прогресса. */
+    private long lastProgressAt;
+    /** О "нет прогресса" уже предупредили в журнале. */
+    private boolean stallWarned;
     private Thread thread;
 
     private HangGuard(ServerInfo processHost, ServerInfo subject, String stage,
@@ -137,13 +157,14 @@ public final class HangGuard {
             Thread.sleep(FIRST_DELAY_MS);
             while (!Thread.currentThread().isInterrupted() && !finished) {
                 long elapsed = elapsed();
+                long logBytes = logSize();
                 if (pid <= 0) {
                     pid = resolvePid();
                     if (pid > 0) {
                         AppLogger.info("HangGuard: «" + subject.getName()
                                 + "» — найден процесс 1С PID " + pid);
                         ProcessWatchLog.write("PID", subject, processHost, stage, pid,
-                                elapsed, logSize(), null, "");
+                                elapsed, logBytes, null, "");
                     }
                 }
 
@@ -155,7 +176,8 @@ public final class HangGuard {
                         AppLogger.warn("HangGuard: метрики PID " + pid + " не получены: "
                                 + e.getMessage());
                     }
-                    if (metrics == null) {
+                    boolean usable = isUsable(metrics);
+                    if (!usable) {
                         boolean alive = false;
                         try {
                             alive = wmi.isProcessAliveById(pid);
@@ -165,16 +187,41 @@ public final class HangGuard {
                         }
                         if (!alive) {
                             ProcessWatchLog.write("GONE", subject, processHost, stage, pid,
-                                    elapsed, logSize(), null, "");
+                                    elapsed, logBytes, null, "");
                             finished = true;
                             return;
                         }
-                        ProcessWatchLog.write("SAMPLE", subject, processHost, stage, pid,
-                                elapsed, logSize(), null, "метрики недоступны");
                     } else {
                         lastMetrics = metrics;
-                        ProcessWatchLog.write("SAMPLE", subject, processHost, stage, pid,
-                                elapsed, logSize(), metrics, "");
+                    }
+
+                    long stalled = trackProgress(logBytes, usable ? metrics : null);
+                    StringBuilder note = new StringBuilder(usable ? "" : "метрики недоступны");
+                    if (stalled >= STALL_WARN_MS) {
+                        if (note.length() > 0) {
+                            note.append(", ");
+                        }
+                        note.append("нет прогресса ").append(stalled / 1000).append(" с");
+                    }
+                    ProcessWatchLog.write("SAMPLE", subject, processHost, stage, pid,
+                            elapsed, logBytes, usable ? metrics : null, note.toString());
+
+                    if (stalled >= NO_PROGRESS_MS) {
+                        kill("нет прогресса " + (stalled / 1000) + " с: лог "
+                                + sizeText(logBytes) + ", CPU "
+                                + cpuText(usable ? metrics : null));
+                        return;
+                    }
+                    if (stalled >= STALL_WARN_MS && !stallWarned) {
+                        stallWarned = true;
+                        AppLogger.warn("HangGuard: «" + subject.getName()
+                                + "» — нет прогресса " + (stalled / 1000) + " с: лог "
+                                + sizeText(logBytes) + ", CPU "
+                                + cpuText(usable ? metrics : null) + "; завершу через "
+                                + ((NO_PROGRESS_MS - stalled) / 1000) + " с");
+                        ProcessWatchLog.write("STALL", subject, processHost, stage, pid,
+                                elapsed, logBytes, usable ? metrics : null,
+                                "нет прогресса " + (stalled / 1000) + " с");
                     }
                     if (elapsed >= KILL_AFTER_MS) {
                         kill("операция «" + stage + "» идёт более "
@@ -183,7 +230,7 @@ public final class HangGuard {
                     }
                 } else {
                     ProcessWatchLog.write("WAIT_PID", subject, processHost, stage, -1,
-                            elapsed, logSize(), null, "");
+                            elapsed, logBytes, null, "");
                     if (elapsed >= KILL_AFTER_MS) {
                         message = "процесс 1С не найден за " + (KILL_AFTER_MS / 60000) + " минут";
                         AppLogger.error("HangGuard: «" + subject.getName() + "» — " + message);
@@ -201,6 +248,60 @@ public final class HangGuard {
                         logSize(), lastMetrics, message == null ? "" : message);
             }
         }
+    }
+
+    /**
+     * Отмечает прогресс операции по росту CPU, счётчиков ввода-вывода и лога
+     * 1С, возвращает, сколько миллисекунд прошло с последнего прогресса.
+     * Возвращает -1, если метрики недоступны: без CPU/I-O лог ненадёжен (при
+     * загрузке 1С может держать его пустым до самого конца), поэтому в этом
+     * случае работает только жёсткий лимит.
+     */
+    private long trackProgress(long logBytes, WmiBatRunner.ProcessMetrics metrics) {
+        long now = System.currentTimeMillis();
+        if (metrics == null) {
+            lastProgressAt = now;
+            return -1;
+        }
+        long io = metrics.readBytes + metrics.writeBytes;
+        boolean progressed = prevCpu < 0
+                || metrics.cpu100ns != prevCpu
+                || io != prevIo
+                || (logBytes >= 0 && logBytes != prevLogSize);
+        prevCpu = metrics.cpu100ns;
+        prevIo = io;
+        if (logBytes >= 0) {
+            prevLogSize = logBytes;
+        }
+        if (progressed) {
+            if (stallWarned) {
+                AppLogger.info("HangGuard: «" + subject.getName() + "» — прогресс возобновился");
+            }
+            lastProgressAt = now;
+            stallWarned = false;
+        } else if (lastProgressAt == 0) {
+            lastProgressAt = now;
+        }
+        return now - lastProgressAt;
+    }
+
+    /**
+     * Метрики пригодны для оценки прогресса. Если разбор WMI вернул все нули,
+     * данные считаются недоступными: иначе сбой опроса не отличить от
+     * действительно замороженного процесса.
+     */
+    private static boolean isUsable(WmiBatRunner.ProcessMetrics metrics) {
+        return metrics != null && (metrics.cpu100ns > 0 || metrics.readBytes > 0
+                || metrics.writeBytes > 0 || metrics.workingSet > 0);
+    }
+
+    private static String sizeText(long logBytes) {
+        return logBytes >= 0 ? logBytes + " байт" : "файла нет";
+    }
+
+    private static String cpuText(WmiBatRunner.ProcessMetrics metrics) {
+        return metrics == null ? "н/д"
+                : String.format(Locale.ROOT, "%.1f с", metrics.cpu100ns / 10_000_000.0);
     }
 
     private void kill(String reason) {

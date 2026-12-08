@@ -27,7 +27,7 @@ public final class ProcessWatchLog {
     /**
      * Добавляет строку наблюдения.
      *
-     * @param state     START / PID / WAIT_PID / SAMPLE / KILL / STOP / GONE
+     * @param state     START / PID / WAIT_PID / SAMPLE / STALL / KILL / STOP / GONE
      * @param subject   ПБ, для которой ведётся наблюдение
      * @param host      компьютер, где работает 1С
      * @param stage     этап обмена
