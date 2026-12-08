@@ -189,6 +189,9 @@ public class ExchangeService {
                 }
                 AppLogger.info("Результат запуска BAT: " + execResult.getShortString());
                 markProcess(st, execResult);
+                if (guard != null) {
+                    guard.attachLauncherPid(execResult.getPid());
+                }
                 st.mark("ожидание лога");
 
                 try {
@@ -369,6 +372,9 @@ public class ExchangeService {
                 }
                 AppLogger.info("Результат запуска BAT: " + execResult.getShortString());
                 markProcess(st, execResult);
+                if (guard != null) {
+                    guard.attachLauncherPid(execResult.getPid());
+                }
                 st.mark("ожидание лога");
 
                 try {
@@ -541,6 +547,9 @@ public class ExchangeService {
                 }
                 AppLogger.info("Результат запуска BAT: " + execResult.getShortString());
                 markProcess(st, execResult);
+                if (guard != null) {
+                    guard.attachLauncherPid(execResult.getPid());
+                }
                 st.mark("ожидание лога");
 
                 try {
@@ -773,6 +782,9 @@ public class ExchangeService {
                 }
                 AppLogger.info("Результат запуска BAT: " + execResult.getShortString());
                 markProcess(st, execResult);
+                if (guard != null) {
+                    guard.attachLauncherPid(execResult.getPid());
+                }
                 st.mark("ожидание лога");
 
                 try {

@@ -260,6 +260,46 @@ public class WmiBatRunner {
         return parseWmicList(output);
     }
 
+    /** Список дочерних процессов указанного PID. */
+    public List<ProcessEntry> listProcessesByParent(long parentPid) throws IOException, InterruptedException {
+        if (requiresPowerShell()) {
+            String script =
+                    "$ErrorActionPreference = 'Stop'\n" +
+                    "$secure = ConvertTo-SecureString $env:WMI_PASSWORD -AsPlainText -Force\n" +
+                    "$credential = New-Object System.Management.Automation.PSCredential($env:WMI_USERNAME, $secure)\n" +
+                    "$items = Get-WmiObject -ComputerName $env:WMI_HOST -Credential $credential " +
+                    "-Class Win32_Process -Filter ('ParentProcessId=' + $env:WMI_PARENT_PID) -ErrorAction Stop\n" +
+                    "foreach ($p in $items) { Write-Output ('PID=' + $p.ProcessId); Write-Output ('CMD=' + $p.CommandLine); Write-Output 'END' }\n";
+            List<String> commandLine = powerShellCommand(script);
+            ProcessBuilder builder = new ProcessBuilder(commandLine);
+            builder.environment().put("WMI_HOST", host);
+            builder.environment().put("WMI_USERNAME", username);
+            builder.environment().put("WMI_PASSWORD", password);
+            builder.environment().put("WMI_PARENT_PID", Long.toString(parentPid));
+            String output = executeAndRead(builder, timeoutSeconds,
+                    "Превышен таймаут получения дочерних процессов (" + timeoutSeconds + " сек)");
+            return parsePowerShellProcesses(output);
+        }
+
+        List<String> cmdList = new ArrayList<>();
+        cmdList.add("cmd.exe");
+        cmdList.add("/c");
+        cmdList.add("wmic");
+        cmdList.add("/node:" + host);
+        cmdList.add("/user:\"" + username + "\"");
+        cmdList.add("/password:" + password);
+        cmdList.add("process");
+        cmdList.add("where");
+        cmdList.add("parentprocessid=" + parentPid);
+        cmdList.add("get");
+        cmdList.add("processid,commandline");
+        cmdList.add("/format:list");
+
+        String output = executeAndRead(cmdList, timeoutSeconds,
+                "Превышен таймаут получения дочерних процессов (" + timeoutSeconds + " сек)");
+        return parseWmicList(output);
+    }
+
     /**
      * Суммарное процессорное время процесса в единицах 100 нс
      * (kernel + user). Возвращает -1, если процесс не найден.

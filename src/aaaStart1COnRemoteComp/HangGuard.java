@@ -35,11 +35,14 @@ public final class HangGuard {
     private final long startedAt;
 
     private volatile long pid = -1;
+    private volatile long launcherPid = -1;
     private volatile boolean aborted;
     private volatile boolean killed;
     private volatile boolean finished;
     private volatile String message;
     private volatile WmiBatRunner.ProcessMetrics lastMetrics;
+    private boolean noMatchLogged;
+    private boolean noProcessLogged;
     private Thread thread;
 
     private HangGuard(ServerInfo processHost, ServerInfo subject, String stage,
@@ -118,6 +121,15 @@ public final class HangGuard {
 
     public String getMessage() {
         return message;
+    }
+
+    /** PID процесса, который запустил 1С (cmd.exe/BAT). Помогает найти дочерний 1cv7s.exe. */
+    public void attachLauncherPid(long launcherPid) {
+        if (launcherPid > 0) {
+            this.launcherPid = launcherPid;
+            AppLogger.info("HangGuard: «" + subject.getName() + "» — PID запускающего процесса "
+                    + launcherPid);
+        }
     }
 
     /** Останавливает наблюдение (операция завершилась). */
@@ -227,11 +239,33 @@ public final class HangGuard {
             return -1;
         }
         try {
+            // Сначала ищем 1cv7s.exe среди детей запустившего BAT cmd.exe.
+            if (launcherPid > 0) {
+                for (WmiBatRunner.ProcessEntry entry : wmi.listProcessesByParent(launcherPid)) {
+                    if (normalizePath(entry.commandLine).contains(basePath)) {
+                        return entry.pid;
+                    }
+                }
+            }
             List<WmiBatRunner.ProcessEntry> processes = wmi.listProcesses(imageName);
             for (WmiBatRunner.ProcessEntry entry : processes) {
                 if (normalizePath(entry.commandLine).contains(basePath)) {
                     return entry.pid;
                 }
+            }
+            // Диагностика: почему не нашли.
+            if (!processes.isEmpty() && !noMatchLogged) {
+                noMatchLogged = true;
+                String sample = processes.get(0).commandLine;
+                if (sample != null && sample.length() > 300) {
+                    sample = sample.substring(0, 300) + "...";
+                }
+                AppLogger.warn("HangGuard: процессы " + imageName + " найдены (" + processes.size()
+                        + "), но ни один не совпал с базой '" + basePath + "'. Пример: " + sample);
+            } else if (processes.isEmpty() && !noProcessLogged) {
+                noProcessLogged = true;
+                AppLogger.warn("HangGuard: WMI не вернул процессы " + imageName
+                        + " на " + processHost.getName());
             }
         } catch (IOException | InterruptedException e) {
             if (e instanceof InterruptedException) {
@@ -267,6 +301,10 @@ public final class HangGuard {
         if (value == null) {
             return "";
         }
-        return value.trim().replace('/', '\\').toLowerCase();
+        String result = value.trim().replace('/', '\\').toLowerCase();
+        while (result.endsWith("\\")) {
+            result = result.substring(0, result.length() - 1);
+        }
+        return result;
     }
 }
