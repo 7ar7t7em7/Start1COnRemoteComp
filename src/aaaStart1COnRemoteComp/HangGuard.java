@@ -2,24 +2,20 @@ package aaaStart1COnRemoteComp;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.Set;
 
 /**
  * Наблюдение за процессом 1С во время обмена.
  *
- * <p>Пилотные базы — SMP и XXX. Для них сторож запускается <b>до</b> запуска
+ * <p>Включено для всех периферийных баз. Сторож запускается <b>до</b> запуска
  * 1С (поэтому работает и с WMI, и с PsExec), находит процесс по имени из
  * {@code program1CPath} и пути к базе, раз в 15 секунд пишет снимок в
- * {@code hangwatch_*.csv} и, если операция идёт больше 10 минут, завершает
+ * {@code hangwatch_*.csv} и, если операция идёт больше 5 минут, завершает
  * процесс и блокирует ПБ до ручного снятия блокировки.
  */
 public final class HangGuard {
 
-    /** Базы, для которых включено наблюдение и жёсткий лимит. */
-    private static final Set<String> MONITORED_DB_SIGNS = Set.of("SMP", "XXX");
-
     /** Жёсткий лимит операции: дольше — kill и блокировка ПБ. */
-    private static final long KILL_AFTER_MS = 10 * 60 * 1000L;
+    private static final long KILL_AFTER_MS = 5 * 60 * 1000L;
     /** Период снятия метрик. */
     private static final long POLL_MS = 15_000L;
     /** Первая пауза после запуска, чтобы процесс успел появиться. */
@@ -58,13 +54,9 @@ public final class HangGuard {
                 processHost.getSmbPassword(), 20);
     }
 
-    /** Включено ли наблюдение для этой ПБ (SMP или XXX). */
+    /** Включено ли наблюдение для этой ПБ. */
     public static boolean isMonitored(ServerInfo server) {
-        if (server == null || server.isCentral()) {
-            return false;
-        }
-        String sign = server.getDbSign();
-        return sign != null && MONITORED_DB_SIGNS.contains(sign.trim().toUpperCase());
+        return server != null && !server.isCentral();
     }
 
     /**
