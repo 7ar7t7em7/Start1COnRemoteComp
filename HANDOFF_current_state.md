@@ -1,10 +1,10 @@
 # Передача контекста для нового чата
 
-**Дата:** 2026-12-08.
+**Дата:** 2026-12-09.
 **Рабочая копия:** `C:\Users\a.dubinskiy\git\zCopy_Start1COnRemoteComp`.
 **Ветка:** `dev` (в ней и ведётся работа). `origin` — локальная копия,
 `github` — https://github.com/7ar7t7em7/Start1COnRemoteComp.
-**Последний коммит:** `63a2f14` (в `github/dev` ещё `c52b7a6`).
+**Последний коммит:** `db56979`; `dev` и `master` на GitHub совпадают.
 **Не коммитить:** `src.rar` (лежит в корне, не отслеживается), `bin/`,
 `build-check/`, `LogForDryTest/`.
 
@@ -172,19 +172,17 @@ Eclipse: Main class `aaaStart1COnRemoteComp.MainApp`, VM-аргументы:
 
 ## 8. Ветки
 
-- `dev` — рабочая, содержит все изменения; `github/dev` обновлён до
-  `c52b7a6` (локально в `dev` уже `63a2f14`).
+- `dev` — рабочая, содержит все изменения; `dev` и `master` на GitHub
+  совпадают (`db56979`).
 - `feature/hangguard-no-progress` (критерий «нет прогресса») влита в `dev`
   fast-forward'ом — это коммит `ceb20bb`.
 - `fix/hangguard-wmic-parse` влита в `dev` fast-forward'ом: `cf74a17`
   (разбор `wmic`, `PROJECT_NOTES` 6.9) и `63a2f14` (повторы этапов и порог
   120 с, `PROJECT_NOTES` 6.10).
-- `github/master` (`a9ef6ba`) — **предок** `dev`; `dev` впереди на 19
-  коммитов. Технически слияние `dev → master` возможно fast-forward, без
-  конфликтов.
-- Сливать в `master` стоит только после проверки последних изменений
-  (сторож на всех ПБ, лимит 5 минут) на удалённом ПК. Merge/push — только по
-  явной команде пользователя (правило `AGENTS.md`).
+- `master` слит с `dev` fast-forward'ом и отправлен на GitHub; обе ветки
+  указывают на `db56979`.
+- Сливать в `master` стоит только после проверки изменений на удалённом ПК.
+  Merge/push — только по явной команде пользователя (правило `AGENTS.md`).
 
 ## 9. Правила работы
 
