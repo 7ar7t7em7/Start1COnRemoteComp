@@ -3,8 +3,9 @@
 **Дата:** 2026-12-09.
 **Рабочая копия:** `C:\Users\a.dubinskiy\git\zCopy_Start1COnRemoteComp`.
 **Ветки:** на GitHub только `master`; рабочая ветка — `dev` (создана от
-`master`, на GitHub не отправляется без явной команды). `origin` — локальная
-копия, `github` — https://github.com/7ar7t7em7/Start1COnRemoteComp.
+`master`, на GitHub не отправляется без явной команды). Remote один —
+`github` (https://github.com/7ar7t7em7/Start1COnRemoteComp); прежняя закладка
+`origin` на локальную копию удалена (сама копия на диске не тронута).
 **Не коммитить:** `src.rar` (лежит в корне, не отслеживается), `bin/`,
 `build-check/`, `LogForDryTest/`.
 
