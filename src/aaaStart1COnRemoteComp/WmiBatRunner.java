@@ -465,14 +465,21 @@ public class WmiBatRunner {
         List<ProcessEntry> result = new ArrayList<>();
         String commandLine = "";
         long pid = -1;
-        for (String raw : output.split("\\R")) {
+        // wmic завершает строки последовательностью \r\r\n: при чтении построчно
+        // между свойствами одной записи появляется пустая строка. Поэтому запись
+        // закрываем только тогда, когда уже прочитан ProcessId, а пустые строки
+        // до него игнорируем (иначе CommandLine теряется).
+        String text = output.replace("\r\r\n", "\n")
+                .replace("\r\n", "\n")
+                .replace('\r', '\n');
+        for (String raw : text.split("\n")) {
             String line = raw.trim();
             if (line.isEmpty()) {
                 if (pid > 0) {
                     result.add(new ProcessEntry(pid, commandLine));
+                    commandLine = "";
+                    pid = -1;
                 }
-                commandLine = "";
-                pid = -1;
                 continue;
             }
             if (line.regionMatches(true, 0, "CommandLine=", 0, 12)) {

@@ -96,7 +96,7 @@ public final class HangGuard {
             WmiBatRunner wmi = new WmiBatRunner(processHost.getIp(), processHost.getSmbUser(),
                     processHost.getSmbPassword(), 20);
             for (WmiBatRunner.ProcessEntry entry : wmi.listProcesses(imageName)) {
-                if (normalizePath(entry.commandLine).contains(basePath)) {
+                if (isOurs(entry.commandLine, basePath)) {
                     String reason = "конфигуратор уже запущен (PID " + entry.pid
                             + "), запуск новой операции отменён";
                     ProblemLog.write("ЗАНЯТО", subject, reason);
@@ -332,33 +332,51 @@ public final class HangGuard {
             return -1;
         }
         try {
-            // Сначала ищем 1cv7s.exe среди детей запустившего BAT cmd.exe.
+            // Сначала ищем конфигуратор среди детей запустившего BAT cmd.exe.
             if (launcherPid > 0) {
                 for (WmiBatRunner.ProcessEntry entry : wmi.listProcessesByParent(launcherPid)) {
-                    if (normalizePath(entry.commandLine).contains(basePath)) {
+                    if (isOurs(entry.commandLine, basePath)) {
                         return entry.pid;
                     }
                 }
             }
             List<WmiBatRunner.ProcessEntry> processes = wmi.listProcesses(imageName);
+            int configurators = 0;
+            int withoutCommandLine = 0;
+            String sample = null;
             for (WmiBatRunner.ProcessEntry entry : processes) {
+                if (entry.commandLine == null || entry.commandLine.isBlank()) {
+                    withoutCommandLine++;
+                    continue;
+                }
+                if (!isConfigurator(entry.commandLine)) {
+                    // Обычная сессия пользователя: её нельзя ни блокировать, ни завершать.
+                    continue;
+                }
+                configurators++;
                 if (normalizePath(entry.commandLine).contains(basePath)) {
                     return entry.pid;
                 }
+                if (sample == null) {
+                    sample = entry.commandLine;
+                }
             }
             // Диагностика: почему не нашли.
-            if (!processes.isEmpty() && !noMatchLogged) {
-                noMatchLogged = true;
-                String sample = processes.get(0).commandLine;
-                if (sample != null && sample.length() > 300) {
-                    sample = sample.substring(0, 300) + "...";
-                }
-                AppLogger.warn("HangGuard: процессы " + imageName + " найдены (" + processes.size()
-                        + "), но ни один не совпал с базой '" + basePath + "'. Пример: " + sample);
-            } else if (processes.isEmpty() && !noProcessLogged) {
+            if (!noMatchLogged && processes.isEmpty() && !noProcessLogged) {
                 noProcessLogged = true;
                 AppLogger.warn("HangGuard: WMI не вернул процессы " + imageName
                         + " на " + processHost.getName());
+            } else if (!noMatchLogged && configurators > 0) {
+                noMatchLogged = true;
+                AppLogger.warn("HangGuard: конфигураторы " + imageName + " найдены ("
+                        + configurators + "), но ни один не совпал с базой '" + basePath
+                        + "'. Пример: " + shorten(sample));
+            } else if (!noMatchLogged && withoutCommandLine > 0
+                    && withoutCommandLine == processes.size()) {
+                noMatchLogged = true;
+                AppLogger.warn("HangGuard: WMI не вернул командную строку процессов "
+                        + imageName + " на " + processHost.getName() + " ("
+                        + withoutCommandLine + " шт.) — процесс 1С не опознать");
             }
         } catch (IOException | InterruptedException e) {
             if (e instanceof InterruptedException) {
@@ -399,5 +417,29 @@ public final class HangGuard {
             result = result.substring(0, result.length() - 1);
         }
         return result;
+    }
+
+    /**
+     * Наш процесс: конфигуратор (параметр {@code config}) нужной базы. {@code unload.bat}
+     * запускает 1С как {@code "<1cv7s.exe>" config /d"<база>" ...}.
+     */
+    private static boolean isOurs(String commandLine, String basePath) {
+        return isConfigurator(commandLine) && normalizePath(commandLine).contains(basePath);
+    }
+
+    /**
+     * Запущен ли 1С как конфигуратор. Обычные сессии пользователей запускаются
+     * без параметра {@code config}, поэтому их нельзя ни блокировать, ни завершать.
+     */
+    private static boolean isConfigurator(String commandLine) {
+        String norm = normalizePath(commandLine);
+        return norm.contains(" config ") || norm.startsWith("config ") || norm.endsWith(" config");
+    }
+
+    private static String shorten(String sample) {
+        if (sample == null || sample.isEmpty()) {
+            return "(нет)";
+        }
+        return sample.length() > 300 ? sample.substring(0, 300) + "..." : sample;
     }
 }
