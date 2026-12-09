@@ -11,7 +11,7 @@ import java.util.Locale;
  * 1С (поэтому работает и с WMI, и с PsExec), находит процесс по имени из
  * {@code program1CPath} и пути к базе, раз в 15 секунд пишет снимок в
  * {@code hangwatch_*.csv} и завершает процесс, если операция идёт больше
- * 5 минут или если нет прогресса 90 секунд: не растут ни лог 1С, ни
+ * 5 минут или если нет прогресса 120 секунд: не растут ни лог 1С, ни
  * процессорное время, ни счётчики ввода-вывода. Прогресс оценивается по
  * метрикам WMI; если они недоступны, работает только лимит 5 минут.
  * После kill ПБ блокируется до ручного снятия блокировки.
@@ -22,9 +22,11 @@ public final class HangGuard {
     private static final long KILL_AFTER_MS = 5 * 60 * 1000L;
     /**
      * Нет прогресса дольше этого — kill раньше жёсткого лимита. Прогрессом
-     * считается рост лога, CPU или счётчиков ввода-вывода.
+     * считается рост лога, CPU или счётчиков ввода-вывода. 120 секунд, а не
+     * 90: при загрузке наблюдались паузы около 65 секунд, после которых
+     * операция сама продолжалась.
      */
-    private static final long NO_PROGRESS_MS = 90_000L;
+    private static final long NO_PROGRESS_MS = 120_000L;
     /** Предупреждение в журнал, когда прогресса нет дольше этого. */
     private static final long STALL_WARN_MS = 60_000L;
     /** Период снятия метрик. */
@@ -81,7 +83,9 @@ public final class HangGuard {
 
     /**
      * Проверяет, не запущен ли уже конфигуратор этой базы. Возвращает текст
-     * причины, если запущен, иначе {@code null}.
+     * причины, если запущен, иначе {@code null}. Побочных действий не
+     * выполняет: ждать освобождения или отменять операцию решает вызывающий
+     * код (конфигуратор может держать старый автообмен).
      */
     public static String checkNoRunning(ServerInfo processHost, ServerInfo subject) {
         if (!isMonitored(subject)) {
@@ -97,11 +101,7 @@ public final class HangGuard {
                     processHost.getSmbPassword(), 20);
             for (WmiBatRunner.ProcessEntry entry : wmi.listProcesses(imageName)) {
                 if (isOurs(entry.commandLine, basePath)) {
-                    String reason = "конфигуратор уже запущен (PID " + entry.pid
-                            + "), запуск новой операции отменён";
-                    ProblemLog.write("ЗАНЯТО", subject, reason);
-                    BlockedServers.block(subject, reason);
-                    return reason;
+                    return "конфигуратор уже запущен (PID " + entry.pid + ")";
                 }
             }
         } catch (Exception e) {

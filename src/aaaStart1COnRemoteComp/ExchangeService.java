@@ -5,6 +5,7 @@ import java.nio.charset.Charset;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -13,6 +14,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class ExchangeService {
 
     private static final int MAX_RETRIES = 3;
+    /**
+     * Повтор этапа, когда 1С сообщает «Объект заблокирован»: раз в минуту,
+     * не больше 15 раз. Дальше — уведомление и блокировка автообмена ПБ.
+     */
+    private static final int LOCK_RETRY_LIMIT = 15;
+    /** Сколько раз ждать освобождения конфигуратора базы (его держит старый автообмен). */
+    private static final int BUSY_WAIT_LIMIT = 15;
+    /** Пауза перед повтором этапа. */
+    private static final long RETRY_DELAY_MS = 60_000L;
     private static final int COPY_POLL_SECONDS = 15;
     private static final int COPY_POLL_INTERVAL_MS = 1000;
 
@@ -152,6 +162,7 @@ public class ExchangeService {
             String fromSign = centralServer.getDbSign() != null ? centralServer.getDbSign().trim() : "";
             String toSigns = writeToString;
 
+            int lockRetries = 0;
             for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
                 for (ServerInfo target : targets) ExchangeStateStore.updateAttempt(target, attempt, mainOpId);
 
@@ -170,7 +181,8 @@ public class ExchangeService {
                         + "; лог: " + logFileName);
 
                 ServerInfo subject = monitoredSubject(targets);
-                String busy = HangGuard.checkNoRunning(centralServer, subject);
+                // Конфигуратор базы может держать старый автообмен: ждём, а не отменяем этап.
+                String busy = waitWhileBusy(centralServer, subject, "выгрузка ЦБ");
                 if (busy != null) {
                     AppLogger.error("Выгрузка из центра отменена: " + busy);
                     return new ExchangeResult(false, busy);
@@ -223,6 +235,20 @@ public class ExchangeService {
 
                     AppLogger.error("Выгрузка: попытка " + attempt + " из " + MAX_RETRIES
                             + " завершилась ошибкой 1С: " + logResult.getErrorMessage());
+                    if (isLockedError(logResult.getErrorMessage())) {
+                        lockRetries++;
+                        if (lockRetries > LOCK_RETRY_LIMIT) {
+                            return lockRetryFailed(null, "выгрузка ЦБ", logResult.getErrorMessage());
+                        }
+                        AppLogger.warn("Объект заблокирован. Повтор этапа «выгрузка ЦБ» через "
+                                + (RETRY_DELAY_MS / 1000) + " с (" + lockRetries + " из "
+                                + LOCK_RETRY_LIMIT + ").");
+                        if (!sleep(RETRY_DELAY_MS)) {
+                            return new ExchangeResult(false, "Выгрузка прервана.");
+                        }
+                        attempt--; // повтор после блокировки не расходует обычные попытки
+                        continue;
+                    }
                     if (logResult.shouldStopRetrying()) {
                         return new ExchangeResult(false, logResult.getErrorMessage());
                     }
@@ -333,6 +359,7 @@ public class ExchangeService {
             st.mark("bat");
 
             LogMonitor.LogResult successfulLogResult = null;
+            int lockRetries = 0;
             for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
                 ExchangeStateStore.updateAttempt(peripheralServer, attempt, mainOpId);
 
@@ -353,7 +380,8 @@ public class ExchangeService {
                 AppLogger.info("Попытка выгрузки " + attempt + " из " + MAX_RETRIES
                         + "; лог: " + logFileName);
 
-                String busy = HangGuard.checkNoRunning(peripheralServer, peripheralServer);
+                // Конфигуратор базы может держать старый автообмен: ждём, а не отменяем этап.
+                String busy = waitWhileBusy(peripheralServer, peripheralServer, "выгрузка ПБ");
                 if (busy != null) {
                     AppLogger.error("Выгрузка из периферии отменена: " + busy);
                     return new ExchangeResult(false, busy);
@@ -406,6 +434,20 @@ public class ExchangeService {
 
                     AppLogger.error("Выгрузка на периферии: попытка " + attempt + " из " + MAX_RETRIES
                             + " завершилась ошибкой 1С: " + logResult.getErrorMessage());
+                    if (isLockedError(logResult.getErrorMessage())) {
+                        lockRetries++;
+                        if (lockRetries > LOCK_RETRY_LIMIT) {
+                            return lockRetryFailed(peripheralServer, "выгрузка ПБ", logResult.getErrorMessage());
+                        }
+                        AppLogger.warn("Объект заблокирован. Повтор этапа «выгрузка ПБ» через "
+                                + (RETRY_DELAY_MS / 1000) + " с (" + lockRetries + " из "
+                                + LOCK_RETRY_LIMIT + ").");
+                        if (!sleep(RETRY_DELAY_MS)) {
+                            return new ExchangeResult(false, "Выгрузка на периферии прервана.");
+                        }
+                        attempt--; // повтор после блокировки не расходует обычные попытки
+                        continue;
+                    }
                     if (logResult.shouldStopRetrying()) {
                         return new ExchangeResult(false, logResult.getErrorMessage());
                     }
@@ -511,6 +553,7 @@ public class ExchangeService {
             transfer.uploadBytes(batContent.getBytes(Charset.forName("Cp1251")), remoteShare, "unload.bat");
             st.mark("bat");
 
+            int lockRetries = 0;
             for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
                 ExchangeStateStore.updateAttempt(peripheralServer, attempt, operationId);
 
@@ -528,7 +571,8 @@ public class ExchangeService {
                 AppLogger.info("Попытка загрузки в центр " + attempt + " из " + MAX_RETRIES
                         + "; лог: " + logFileName);
 
-                String busy = HangGuard.checkNoRunning(centralServer, peripheralServer);
+                // Конфигуратор базы может держать старый автообмен: ждём, а не отменяем этап.
+                String busy = waitWhileBusy(centralServer, peripheralServer, "загрузка ЦБ");
                 if (busy != null) {
                     AppLogger.error("Загрузка в центр отменена: " + busy);
                     return new ExchangeResult(false, busy);
@@ -577,6 +621,21 @@ public class ExchangeService {
                         return new ExchangeResult(true, "Загрузка в центр завершена успешно");
                     } else {
                         AppLogger.warn("Попытка загрузки в центр " + attempt + " завершилась ошибкой.");
+                        if (isLockedError(logResult.getErrorMessage())) {
+                            lockRetries++;
+                            if (lockRetries > LOCK_RETRY_LIMIT) {
+                                return lockRetryFailed(peripheralServer, "загрузка ЦБ",
+                                        logResult.getErrorMessage());
+                            }
+                            AppLogger.warn("Объект заблокирован. Повтор этапа «загрузка ЦБ» через "
+                                    + (RETRY_DELAY_MS / 1000) + " с (" + lockRetries + " из "
+                                    + LOCK_RETRY_LIMIT + ").");
+                            if (!sleep(RETRY_DELAY_MS)) {
+                                return new ExchangeResult(false, "Загрузка в центр прервана.");
+                            }
+                            attempt--; // повтор после блокировки не расходует обычные попытки
+                            continue;
+                        }
                         if (logResult.shouldStopRetrying()) {
                             return new ExchangeResult(false, logResult.getErrorMessage());
                         }
@@ -750,6 +809,7 @@ public class ExchangeService {
 
             String fromSign = centralServer.getDbSign() != null ? centralServer.getDbSign().trim() : "";
             String toSign = peripheralServer.getDbSign() != null ? peripheralServer.getDbSign().trim() : "";
+            int lockRetries = 0;
             for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
                 ExchangeStateStore.updateAttempt(peripheralServer, attempt, operationId);
                 String logFileName = generateLogFileName(fromSign, toSign);
@@ -763,7 +823,8 @@ public class ExchangeService {
 
                 AppLogger.info("Загружены unload.bat и aeparams.prm; Попытка загрузки " + attempt + " из " + MAX_RETRIES);
 
-                String busy = HangGuard.checkNoRunning(peripheralServer, peripheralServer);
+                // Конфигуратор базы может держать старый автообмен: ждём, а не отменяем этап.
+                String busy = waitWhileBusy(peripheralServer, peripheralServer, "загрузка ПБ");
                 if (busy != null) {
                     AppLogger.error("Загрузка в периферию отменена: " + busy);
                     return new ExchangeResult(false, busy);
@@ -814,6 +875,21 @@ public class ExchangeService {
                         return new ExchangeResult(true, "Загрузка на периферию завершена успешно");
                     } else {
                         AppLogger.warn("Попытка загрузки " + attempt + " завершилась ошибкой.");
+                        if (isLockedError(logResult.getErrorMessage())) {
+                            lockRetries++;
+                            if (lockRetries > LOCK_RETRY_LIMIT) {
+                                return lockRetryFailed(peripheralServer, "загрузка ПБ",
+                                        logResult.getErrorMessage());
+                            }
+                            AppLogger.warn("Объект заблокирован. Повтор этапа «загрузка ПБ» через "
+                                    + (RETRY_DELAY_MS / 1000) + " с (" + lockRetries + " из "
+                                    + LOCK_RETRY_LIMIT + ").");
+                            if (!sleep(RETRY_DELAY_MS)) {
+                                return new ExchangeResult(false, "Загрузка на периферию прервана.");
+                            }
+                            attempt--; // повтор после блокировки не расходует обычные попытки
+                            continue;
+                        }
                         if (logResult.shouldStopRetrying()) {
                             return new ExchangeResult(false, logResult.getErrorMessage());
                         }
@@ -1096,5 +1172,71 @@ public class ExchangeService {
 
     private static boolean isBlank(String s) {
         return s == null || s.isBlank();
+    }
+
+    // ============================================================
+    //  ПОВТОРЫ ЭТАПОВ (занятый конфигуратор, блокировка объекта)
+    // ============================================================
+
+    /** 1С сообщила «Объект заблокирован» — этап имеет смысл повторить. */
+    private static boolean isLockedError(String message) {
+        return message != null && message.toLowerCase(Locale.ROOT).contains("заблокирован");
+    }
+
+    /**
+     * Ждёт освобождения конфигуратора базы: его может держать старый
+     * автообмен. Проверка повторяется раз в минуту, всего до
+     * {@link #BUSY_WAIT_LIMIT} раз. Возвращает {@code null}, если база
+     * освободилась, иначе — причину, по которой ждать больше не имеет смысла.
+     */
+    private static String waitWhileBusy(ServerInfo processHost, ServerInfo subject, String stage) {
+        for (int i = 1; i <= BUSY_WAIT_LIMIT; i++) {
+            String busy = HangGuard.checkNoRunning(processHost, subject);
+            if (busy == null) {
+                if (i > 1) {
+                    AppLogger.info("Конфигуратор базы освободился, продолжаем этап «" + stage + "».");
+                }
+                return null;
+            }
+            AppLogger.warn("Этап «" + stage + "» отложен: " + busy + ". Повтор через "
+                    + (RETRY_DELAY_MS / 1000) + " с (" + i + " из " + BUSY_WAIT_LIMIT + ").");
+            if (!sleep(RETRY_DELAY_MS)) {
+                return busy;
+            }
+        }
+        return "конфигуратор базы занят больше " + (BUSY_WAIT_LIMIT * RETRY_DELAY_MS / 60000)
+                + " минут";
+    }
+
+    /**
+     * Повторы из-за блокировки объекта исчерпаны: уведомляем ответственного и,
+     * если этап относится к конкретной ПБ, блокируем её автообмен.
+     */
+    private static ExchangeResult lockRetryFailed(ServerInfo subject, String stage, String lastError) {
+        String reason = "этап «" + stage + "» не выполнен: «объект заблокирован» "
+                + LOCK_RETRY_LIMIT + " повторов подряд";
+        if (subject != null) {
+            ProblemLog.write("БЛОКИРОВКА", subject, reason + " — автообмен ПБ заблокирован "
+                    + "до ручного снятия. Последняя ошибка 1С: " + lastError);
+            BlockedServers.block(subject, reason);
+            AppLogger.error(reason + " — ПБ «" + subject.getName()
+                    + "» заблокирована до ручного снятия.");
+        } else {
+            ProblemLog.write("БЛОКИРОВКА", null, reason + " — требуется вмешательство. "
+                    + "Последняя ошибка 1С: " + lastError);
+            AppLogger.error(reason + " — требуется вмешательство.");
+        }
+        return new ExchangeResult(false, reason);
+    }
+
+    /** Пауза перед повтором; {@code false} — поток прерван. */
+    private static boolean sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 }
