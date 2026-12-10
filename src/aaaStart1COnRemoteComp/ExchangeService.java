@@ -145,8 +145,10 @@ public class ExchangeService {
 
             // ПРОВЕРКА НАЛИЧИЯ ШАРЫ
             if (!transfer.shareExists("ae$")) {
-                AppLogger.error("На сервере " + centralServer.getIp() + " не найдена шара 'ae$'.");
-                return new ExchangeResult(false, "Не найдена шара 'ae$' на сервере " + centralServer.getName());
+                AppLogger.error("На сервере " + centralServer.getIp()
+                        + " шара 'ae$' не найдена или недоступна.");
+                return new ExchangeResult(false, "Шара 'ae$' не найдена или недоступна на сервере "
+                        + centralServer.getName() + ": нет доступа или шара отсутствует.");
             }
 
             transfer.mkdir(remoteShare, "Log");
@@ -348,8 +350,10 @@ public class ExchangeService {
 
             // ПРОВЕРКА НАЛИЧИЯ ШАРЫ
             if (!transfer.shareExists("ae$")) {
-                AppLogger.error("На сервере " + peripheralServer.getIp() + " не найдена шара 'ae$'.");
-                return new ExchangeResult(false, "Не найдена шара 'ae$' на сервере " + peripheralServer.getName());
+                AppLogger.error("На сервере " + peripheralServer.getIp()
+                        + " шара 'ae$' не найдена или недоступна.");
+                return new ExchangeResult(false, "Шара 'ae$' не найдена или недоступна на сервере "
+                        + peripheralServer.getName() + ": нет доступа или шара отсутствует.");
             }
 
             transfer.mkdir(remoteShare, "Log");

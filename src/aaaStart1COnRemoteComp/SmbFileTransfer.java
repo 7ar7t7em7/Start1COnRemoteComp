@@ -148,30 +148,57 @@ public class SmbFileTransfer {
     }
     
     /**
-     * Проверяет, существует ли указанная шара на сервере.
+     * Проверяет, доступна ли указанная шара на сервере.
+     *
+     * <p>Основная проверка — прямое подключение к шаре: она не требует прав на
+     * перечисление всех шар (перечисление может быть запрещено политикой, тогда
+     * как сама шара доступна). Если прямое подключение не удалось, резервно
+     * перечисляем шары — старый способ. Ошибки пишутся в журнал приложения:
+     * раньше они уходили только в stderr и при запуске через javaw пропадали.
+     *
      * @param shareName имя шары (например, "ae$")
      * @return true, если шара существует и доступна, иначе false
      */
     public boolean shareExists(String shareName) {
-        try {
-            // Подключаемся к корню сервера
-            jcifs.smb.SmbFile server = new jcifs.smb.SmbFile("smb://" + host + "/", auth);
-            // Получаем список всех шар
-            String[] shares = server.list();
-            
-            if (shares == null) return false;
-            
-            for (String share : shares) {
-                // JCIFS обычно возвращает имена с завершающим слэшем, например "ae$/"
-                // Убираем слэш для точного сравнения
-                String cleanShare = share.endsWith("/") ? share.substring(0, share.length() - 1) : share;
-                if (cleanShare.equalsIgnoreCase(shareName)) {
+        String sharePath = "smb://" + host + "/" + shareName + "/";
+        Exception lastError = null;
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            try {
+                SmbFile share = new SmbFile(sharePath, auth);
+                if (share.exists()) {
                     return true;
+                }
+            } catch (Exception e) {
+                lastError = e;
+                if (attempt == 1) {
+                    try {
+                        Thread.sleep(1000);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+        }
+        if (lastError != null) {
+            AppLogger.warn("Проверка шары '" + shareName + "' на " + host
+                    + " прямым подключением не удалась: " + lastError.getMessage());
+        }
+        // Резерв: перечисление шар. Может не работать без прав администратора,
+        // поэтому используется только после прямой проверки.
+        try {
+            SmbFile server = new SmbFile("smb://" + host + "/", auth);
+            String[] shares = server.list();
+            if (shares != null) {
+                for (String share : shares) {
+                    String cleanShare = share.endsWith("/") ? share.substring(0, share.length() - 1) : share;
+                    if (cleanShare.equalsIgnoreCase(shareName)) {
+                        return true;
+                    }
                 }
             }
         } catch (Exception e) {
-            // Если произошла ошибка (нет прав, нет сети), считаем, что шары нет
-            System.err.println("Ошибка при проверке шары: " + e.getMessage());
+            AppLogger.warn("Перечисление шар на " + host + " не удалось: " + e.getMessage());
         }
         return false;
     }
