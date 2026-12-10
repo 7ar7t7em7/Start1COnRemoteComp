@@ -10,6 +10,13 @@
 # Результаты сухого прогона расписания
 /LogForDryTest/
 
+# Присланные логи прогонов и архив исходников — не коммитить
+/app_*.log
+/hangwatch_*.csv
+/problems_*.log
+/2612*.txt
+/src.rar
+
 # Temporary and backup files
 *.tmp
 *.bak
