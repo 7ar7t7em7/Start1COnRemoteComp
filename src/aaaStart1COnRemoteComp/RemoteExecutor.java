@@ -74,21 +74,23 @@ public class RemoteExecutor {
     }
 
     /**
-     * PsExec: сначала с {@code -i}, как раньше. Если PsExec не смог
-     * подключиться (ExitCode=6, «The handle is invalid» / «Couldn't access»),
-     * повторяем без {@code -i}: на сервере без интерактивной сессии этот
-     * параметр может мешать запуску.
+     * PsExec: сначала как раньше — с {@code -i}, без {@code -h}. Если PsExec
+     * не смог подключиться (ExitCode=6, «The handle is invalid» /
+     * «Couldn't access»), повторяем с {@code -h} и без {@code -i}: на сервере
+     * с UAC-фильтрацией нужен повышенный токен, а на сервере без
+     * интерактивной сессии {@code -i} мешает. Проверено на Ялте 2026-12-10:
+     * {@code -h} без {@code -i} подключается, без {@code -h} — нет.
      */
     private static ExecutionResult executeViaPsExec(ServerInfo server, String remoteBatPath) throws Exception {
-        ExecutionResult result = runPsExec(server, remoteBatPath, true);
+        ExecutionResult result = runPsExec(server, remoteBatPath, true, false);
         if (result.isSuccess() || !isConnectError(result)) {
             return result;
         }
         AppLogger.warn("PsExec на " + server.getIp()
-                + " не подключился, повторяем без -i: " + result.getShortString());
-        ExecutionResult retry = runPsExec(server, remoteBatPath, false);
+                + " не подключился, повторяем с -h без -i: " + result.getShortString());
+        ExecutionResult retry = runPsExec(server, remoteBatPath, false, true);
         if (retry.isSuccess()) {
-            AppLogger.info("PsExec на " + server.getIp() + " сработал без -i.");
+            AppLogger.info("PsExec на " + server.getIp() + " сработал с -h без -i.");
         }
         return retry;
     }
@@ -108,10 +110,13 @@ public class RemoteExecutor {
     }
 
     private static ExecutionResult runPsExec(ServerInfo server, String remoteBatPath,
-            boolean interactive) throws Exception {
+            boolean interactive, boolean elevated) throws Exception {
         List<String> cmdList = new ArrayList<>();
         cmdList.add(PSEXEC_PATH);
         cmdList.add("-accepteula");
+        if (elevated) {
+            cmdList.add("-h");
+        }
         if (interactive) {
             cmdList.add("-i");
         }
