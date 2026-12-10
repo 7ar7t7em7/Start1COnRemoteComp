@@ -10,7 +10,7 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>Сначала всегда короткая проверка: 1 пакет с таймаутом 1 с. Если ответа
  * нет — длинная: 6 пакетов с таймаутом 1 с, сервер считается доступным при
- * не менее чем 2 ответах (устойчиво к потерям на филиалах). Так обычный обмен
+ * не менее чем 4 ответах (устойчиво к потерям на филиалах). Так обычный обмен
  * не платит за 6 пакетов, а случайно потерянный первый пакет не отменяет
  * операцию.
  */
@@ -20,10 +20,10 @@ public final class ServerAvailabilityChecker {
     private static final int SHORT_COUNT        = 1;
     private static final int SHORT_TIMEOUT_MS   = 1000;
     private static final int SHORT_MIN_SUCCESS  = 1;
-    /** Длинная проверка: если короткая не получила ответа. */
+    /** Длинная проверка: если короткая не получила ответа; успех — 4 из 6. */
     private static final int LONG_COUNT         = 6;
     private static final int LONG_TIMEOUT_MS    = 1000;
-    private static final int LONG_MIN_SUCCESS   = 2;
+    private static final int LONG_MIN_SUCCESS   = 4;
     private static final long PROCESS_WAIT_SECONDS = 10;
 
     private ServerAvailabilityChecker() {}
