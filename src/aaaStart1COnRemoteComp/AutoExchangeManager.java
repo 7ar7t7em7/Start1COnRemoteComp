@@ -235,6 +235,7 @@ public class AutoExchangeManager {
 
         AppLogger.milestone("АВТООБМЕН: ПБ «" + peripheral.getName() + "» — старт полного обмена (4 этапа)");
         StageTimer.resetRegistry();
+        long exchangeStarted = System.currentTimeMillis();
         try {
             ExchangeService.ExchangeResult result = ExchangeService.fullExchange(peripheral, central);
             if (!result.isSuccess()) {
@@ -248,8 +249,10 @@ public class AutoExchangeManager {
                 lastSuccessAt.put(id, System.currentTimeMillis());
             }
             retryAt.remove(id);
+            long seconds = (System.currentTimeMillis() - exchangeStarted) / 1000;
             AppLogger.milestone("АВТООБМЕН: ПБ «" + peripheral.getName()
-                    + "» — успешно завершён; следующий через " + intervalMinutes(peripheral) + " мин");
+                    + "» — успешно завершён за " + seconds + " с; следующий через "
+                    + intervalMinutes(peripheral) + " мин");
         } catch (Exception e) {
             scheduleFailure(peripheral, "исключение: " + e.getMessage(), lastStage(peripheral));
         } finally {
