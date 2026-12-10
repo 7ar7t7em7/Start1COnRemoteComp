@@ -16,6 +16,7 @@ import javafx.stage.Stage;
 
 import java.io.IOException;
 import java.io.File;
+import java.awt.Desktop;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
@@ -48,9 +49,7 @@ public class MainController {
     private TableColumn<LogEntry, String> colLogMessage;
 
     @FXML
-    private TextField logOpFilter;
-    @FXML
-    private TextField logDbFilter;
+    private ComboBox<String> logDbFilter;
 
     private FilteredList<LogEntry> logFiltered;
 
@@ -422,39 +421,70 @@ public class MainController {
         logFiltered = new FilteredList<>(AppLogger.getUiLogData(), e -> true);
         logArea.setItems(logFiltered);
 
-        if (logOpFilter != null) {
-            logOpFilter.textProperty().addListener((obs, oldVal, val) -> applyLogFilter());
-        }
+        refreshLogDbFilter();
         if (logDbFilter != null) {
-            logDbFilter.textProperty().addListener((obs, oldVal, val) -> applyLogFilter());
+            logDbFilter.valueProperty().addListener((obs, oldVal, val) -> applyLogFilter());
         }
         applyLogFilter();
     }
 
-    /** Фильтр окна: виды ОПЕРАЦИЯ/РЕЗУЛЬТАТ/ПРОБЛЕМА (+ WARN/ERROR), ID и база по префиксу. */
+    /** Заполняет выпадающий список баз (dbSign) без дублей. */
+    private void refreshLogDbFilter() {
+        if (logDbFilter == null) return;
+        String current = logDbFilter.getValue();
+        List<String> signs = new ArrayList<>();
+        for (ServerInfo s : servers) {
+            if (notBlank(s.getDbSign())) {
+                String sign = s.getDbSign().trim();
+                if (!signs.contains(sign)) signs.add(sign);
+            }
+        }
+        signs.sort(String.CASE_INSENSITIVE_ORDER);
+        logDbFilter.getItems().setAll("Все базы");
+        logDbFilter.getItems().addAll(signs);
+        logDbFilter.setValue(current != null && logDbFilter.getItems().contains(current)
+                ? current : "Все базы");
+    }
+
+    /** Фильтр окна: виды ОПЕРАЦИЯ/РЕЗУЛЬТАТ/ПРОБЛЕМА (+ WARN/ERROR) и выбранная база. */
     private void applyLogFilter() {
         if (logFiltered == null) return;
 
-        String op = logOpFilter == null || logOpFilter.getText() == null
-                ? "" : logOpFilter.getText().trim().toLowerCase();
-        String db = logDbFilter == null || logDbFilter.getText() == null
-                ? "" : logDbFilter.getText().trim().toLowerCase();
+        String db = logDbFilter == null ? null : logDbFilter.getValue();
+        boolean allDbs = db == null || db.equals("Все базы");
 
         logFiltered.setPredicate(entry -> {
             if (!entry.getCategory().isVisibleInUi()
                     && entry.getLevel() == AppLogger.Level.INFO) {
                 return false;
             }
-            if (!op.isEmpty()) {
-                String id = entry.getFullOpId() == null ? "" : entry.getFullOpId().toLowerCase();
-                if (!id.startsWith(op)) return false;
-            }
-            if (!db.isEmpty()) {
-                String sign = entry.getDbSign() == null ? "" : entry.getDbSign().toLowerCase();
-                if (!sign.startsWith(db)) return false;
+            if (!allDbs) {
+                String sign = entry.getDbSign() == null ? "" : entry.getDbSign().trim();
+                if (!sign.equalsIgnoreCase(db)) return false;
             }
             return true;
         });
+    }
+
+    /** Открывает текущий файл журнала приложения. */
+    @FXML
+    private void onOpenLog() {
+        File file = AppLogger.currentLogFile();
+        if (!file.isFile()) {
+            showWarning("Файл журнала ещё не создан:\n" + file.getAbsolutePath());
+            return;
+        }
+        try {
+            if (!Desktop.isDesktopSupported()) {
+                showWarning("Открытие файлов не поддерживается в этой системе.\nЖурнал: "
+                        + file.getAbsolutePath());
+                return;
+            }
+            Desktop.getDesktop().open(file);
+        } catch (Exception e) {
+            showWarning("Не удалось открыть журнал:\n" + e.getMessage()
+                    + "\nФайл: " + file.getAbsolutePath());
+        }
     }
 
 
@@ -501,6 +531,7 @@ public class MainController {
         if (autoExchange != null) {
             autoExchange.updateServers(new ArrayList<>(servers));
         }
+        refreshLogDbFilter();
     }
 
     private TreeItem<ServerInfo> findTreeItem(TreeItem<ServerInfo> node, String parentName) {

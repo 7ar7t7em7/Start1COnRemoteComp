@@ -232,4 +232,9 @@ public class AppLogger {
     public static ObservableList<LogEntry> getUiLogData() {
         return uiLogData;
     }
+
+    /** Текущий файл журнала приложения (для кнопки «Открыть лог»). */
+    public static File currentLogFile() {
+        return new File(LOG_DIR, "app_" + java.time.LocalDate.now() + ".log");
+    }
 }
