@@ -47,6 +47,7 @@ public class RemoteExecutor {
         public long getStartedAt()  { return startedAt; }
         public long getFinishedAt() { return finishedAt; }
         public int  getExitCode()   { return exitCode; }
+        public String getOutput()   { return output; }
 
         public ExecutionResult withTimes(long startedAt, long finishedAt) {
             ExecutionResult r = new ExecutionResult(strategy, pid, returnValue, exitCode, output);
@@ -72,11 +73,48 @@ public class RemoteExecutor {
         return r.withTimes(t0, System.currentTimeMillis());
     }
 
+    /**
+     * PsExec: сначала с {@code -i}, как раньше. Если PsExec не смог
+     * подключиться (ExitCode=6, «The handle is invalid» / «Couldn't access»),
+     * повторяем без {@code -i}: на сервере без интерактивной сессии этот
+     * параметр может мешать запуску.
+     */
     private static ExecutionResult executeViaPsExec(ServerInfo server, String remoteBatPath) throws Exception {
+        ExecutionResult result = runPsExec(server, remoteBatPath, true);
+        if (result.isSuccess() || !isConnectError(result)) {
+            return result;
+        }
+        AppLogger.warn("PsExec на " + server.getIp()
+                + " не подключился, повторяем без -i: " + result.getShortString());
+        ExecutionResult retry = runPsExec(server, remoteBatPath, false);
+        if (retry.isSuccess()) {
+            AppLogger.info("PsExec на " + server.getIp() + " сработал без -i.");
+        }
+        return retry;
+    }
+
+    /**
+     * PsExec не смог подключиться к серверу (а не вернул код самого BAT):
+     * ExitCode=6 и в выводе «Couldn't access» / «The handle is invalid».
+     */
+    private static boolean isConnectError(ExecutionResult result) {
+        if (result.getExitCode() != 6 || result.getOutput() == null) {
+            return false;
+        }
+        String text = result.getOutput().toLowerCase(java.util.Locale.ROOT);
+        return text.contains("couldn't access")
+                || text.contains("handle is invalid")
+                || text.contains("неверный дескриптор");
+    }
+
+    private static ExecutionResult runPsExec(ServerInfo server, String remoteBatPath,
+            boolean interactive) throws Exception {
         List<String> cmdList = new ArrayList<>();
         cmdList.add(PSEXEC_PATH);
         cmdList.add("-accepteula");
-        cmdList.add("-i");
+        if (interactive) {
+            cmdList.add("-i");
+        }
         cmdList.add("\\\\" + server.getIp()); // <-- ИСПРАВЛЕНО ЗДЕСЬ (4 слэша)
         cmdList.add("-u");
         cmdList.add(server.getSmbUser());
