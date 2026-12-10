@@ -392,6 +392,10 @@ public class MainController {
                 parentPane.getChildren().add(idx, logBox);
             }
         }
+
+        // Чекбокс по умолчанию включён — применяем фильтр сразу, иначе до первого
+        // переключения в окне видны все сообщения.
+        applyLogFilter();
     }
 
 
@@ -415,7 +419,11 @@ public class MainController {
         String sel = logFilterBox.getValue();
         boolean milestoneOnly = milestoneOnlyCheckbox != null && milestoneOnlyCheckbox.isSelected();
 
-        Predicate<LogEntry> predicate = entry -> !milestoneOnly || entry.isMilestone();
+        // В режиме «только ключевые» предупреждения и ошибки показываем всегда:
+        // иначе именно проблемы исчезают из окна.
+        Predicate<LogEntry> predicate = entry -> !milestoneOnly
+                || entry.isMilestone()
+                || entry.getLevel() != AppLogger.Level.INFO;
 
         if (sel != null && !sel.equals("Все базы")) {
             ServerInfo selSrv = null;
