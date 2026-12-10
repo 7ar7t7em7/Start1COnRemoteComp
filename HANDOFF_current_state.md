@@ -256,8 +256,8 @@ SMP, загрузка в ЦБ (14:38 и 14:53): лог 1С вырос до 118 5
 
 - `master` — единственная ветка на GitHub (`dd57d27`).
 - `dev` — рабочая ветка (правило `AGENTS.md`), от `master`; на GitHub не
-  отправлена, впереди `master` на три коммита с обновлениями `HANDOFF`
-  (`43db9c6`, `e12b24a`, `a34973b`).
+  отправлена, впереди `master` на несколько коммитов с правками `HANDOFF`
+  и заметок (точное число — `git log --oneline master..dev`).
 - Remote один — `github`; `master` отслеживает `github/master`.
 - Ветки `feature/hangguard-no-progress` и `fix/hangguard-wmic-parse` влиты в
   `master` и удалены; `dev` на GitHub удалена по команде пользователя.
