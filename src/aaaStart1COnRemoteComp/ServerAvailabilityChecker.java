@@ -7,35 +7,61 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Проверка доступности сервера по ICMP.
- * Шлём 4 пакета с таймаутом 1 с; сервер считается доступным,
- * если получено не менее 2 ответов (устойчиво к потерям на филиалах).
+ *
+ * <p>Сначала всегда короткая проверка: 1 пакет с таймаутом 1 с. Если ответа
+ * нет — длинная: 6 пакетов с таймаутом 1 с, сервер считается доступным при
+ * не менее чем 2 ответах (устойчиво к потерям на филиалах). Так обычный обмен
+ * не платит за 6 пакетов, а случайно потерянный первый пакет не отменяет
+ * операцию.
  */
 public final class ServerAvailabilityChecker {
 
-    private static final int PING_COUNT      = 4;
-    private static final int PING_TIMEOUT_MS = 1000;
-    private static final int MIN_SUCCESS     = 2;
+    /** Короткая проверка: один пакет. */
+    private static final int SHORT_COUNT        = 1;
+    private static final int SHORT_TIMEOUT_MS   = 1000;
+    private static final int SHORT_MIN_SUCCESS  = 1;
+    /** Длинная проверка: если короткая не получила ответа. */
+    private static final int LONG_COUNT         = 6;
+    private static final int LONG_TIMEOUT_MS    = 1000;
+    private static final int LONG_MIN_SUCCESS   = 2;
     private static final long PROCESS_WAIT_SECONDS = 10;
 
     private ServerAvailabilityChecker() {}
 
-        // --- Ручная проверка (UI, диалоги, "проверить сейчас") ---
-        /** 4 пакета, порог 2. Для кнопки «Проверить» и разовых действий. */
-        public static boolean isAvailableThorough(ServerInfo server) {
-            return ping(server == null ? null : server.getIp(), 4, 1000, 2);
-        }
-        public static boolean isAvailableThorough(String host) {
-            return ping(host, 4, 1000, 2);
-        }
+    /**
+     * Ручная проверка (UI, диалоги, «проверить сейчас»): короткая, при
+     * неудаче — длинная.
+     */
+    public static boolean isAvailableThorough(ServerInfo server) {
+        return check(server == null ? null : server.getIp());
+    }
+    public static boolean isAvailableThorough(String host) {
+        return check(host);
+    }
 
-        // --- Быстрая проверка внутри цикла обмена ---
-        /** 1 пакет. Для «мелких» проверок между этапами. */
-        public static boolean isAvailable(ServerInfo server) {
-            return ping(server == null ? null : server.getIp(), 1, 1000, 1);
+    /** Проверка внутри цикла обмена: короткая, при неудаче — длинная. */
+    public static boolean isAvailable(ServerInfo server) {
+        return check(server == null ? null : server.getIp());
+    }
+    public static boolean isAvailable(String host) {
+        return check(host);
+    }
+
+    /**
+     * Короткая проверка, затем длинная. Пишет в журнал только переход к
+     * длинной проверке: один потерянный пакет — обычное дело на филиалах.
+     */
+    private static boolean check(String host) {
+        if (host == null || host.isBlank()) {
+            return false;
         }
-        public static boolean isAvailable(String host) {
-            return ping(host, 1, 1000, 1);
+        if (ping(host, SHORT_COUNT, SHORT_TIMEOUT_MS, SHORT_MIN_SUCCESS)) {
+            return true;
         }
+        AppLogger.info("Ping " + host + ": короткая проверка без ответа, повторяем "
+                + LONG_COUNT + " пакетами.");
+        return ping(host, LONG_COUNT, LONG_TIMEOUT_MS, LONG_MIN_SUCCESS);
+    }
 
     /** Считает строки успешного ответа. RU и EN локали. */
     private static int countReplies(String output) {
@@ -49,7 +75,7 @@ public final class ServerAvailabilityChecker {
         }
         return ok;
     }
-    
+
     private static boolean ping(String host, int count, int timeoutMs, int minSuccess) {
         if (host == null || host.isBlank()) return false;
 
