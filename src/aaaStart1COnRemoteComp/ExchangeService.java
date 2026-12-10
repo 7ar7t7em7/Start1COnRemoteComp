@@ -98,14 +98,13 @@ public class ExchangeService {
         AppLogger.pushOperationId(mainOpId);
         AppLogger.setContextDbSign(centralServer.getDbSign() != null ? centralServer.getDbSign().trim() : "");
         StageTimer st = new StageTimer(1, "выгрузка из центра " + centralServer.getName()); 
+        boolean stageLogged = false;
+        String targetLabel = targets.size() == 1 ? targets.get(0).getName() : targets.size() + " ПБ";
 
         try {
             for (ServerInfo target : targets) {
                 ExchangeStateStore.begin(target, ExchangeStage.UNLOAD_FROM_CENTER, mainOpId);
             }
-            AppLogger.info("==========================================================");
-            AppLogger.milestone("НАЧАЛО ПРОЦЕССА ВЫГРУЗКИ ИЗ ЦЕНТРА: " + centralServer.getName());
-            AppLogger.info("==========================================================");
 
             // Проверки
             if (targets.isEmpty()) {
@@ -229,7 +228,6 @@ public class ExchangeService {
                         return new ExchangeResult(false, guard.getMessage());
                     }
                     if (logResult.isSuccess()) {
-                        AppLogger.info("Выгрузка успешно завершена с попытки " + attempt);
                         localLog = logResult.getLocalFile();
                         st.mark("лог скачан");
                         break;
@@ -276,9 +274,11 @@ public class ExchangeService {
                 ExchangeStateStore.finish(target, ExchangeStatus.SUCCESS, "Выгрузка из центральной базы завершена", 0, mainOpId);
             }
 
+            AppLogger.result(st.resultText("Выгрузка из центра для " + targetLabel, true));
+            stageLogged = true;
+
             // Копируем файлы на периферию
             boolean allSuccess = copyAndLoadToPeripherals(centralServer, targets, mainOpId);
-            st.mark("→ этап 2/4 завершён");
             if (allSuccess) {
                 return new ExchangeResult(true, "УСПЕШНОЕ ЗАВЕРШЕНИЕ ПРОЦЕССА ВЫГРУЗКИ ИЗ ЦЕНТРА И ЗАГРУЗКИ В ПЕРИФЕРИЮ");
             } else {
@@ -289,7 +289,9 @@ public class ExchangeService {
             AppLogger.error("КРИТИЧЕСКАЯ ОШИБКА В ПРОЦЕССЕ ВЫГРУЗКИ: " + e.getMessage());
             return new ExchangeResult(false, "Критическая ошибка: " + e.getMessage());
         } finally {
-            AppLogger.result(st.summaryLine());
+            if (!stageLogged) {
+                AppLogger.result(st.resultText("Выгрузка из центра для " + targetLabel, false));
+            }
             for (ServerInfo target : targets) {
                 ExchangeStateStore.failIfRunning(target, "Выгрузка из центральной базы не завершена; подробности в журнале приложения", mainOpId);
             }
@@ -319,13 +321,11 @@ public class ExchangeService {
         AppLogger.pushOperationId(mainOpId);
         AppLogger.setContextDbSign(peripheralServer.getDbSign() != null ? peripheralServer.getDbSign().trim() : "");
         StageTimer st = new StageTimer(3, "выгрузка из периферии " + peripheralServer.getName());
+        boolean stageLogged = false;
+        String stageLabel = "Выгрузка из " + peripheralServer.getName();
 
         try {
             ExchangeStateStore.begin(peripheralServer, ExchangeStage.UNLOAD_FROM_PERIPHERY, mainOpId);
-            AppLogger.info("==========================================================");
-            AppLogger.milestone("НАЧАЛО ПРОЦЕССА ВЫГРУЗКИ ИЗ ПЕРИФЕРИИ: " + peripheralServer.getName());
-            AppLogger.info("Центральная база: " + centralServer.getName());
-            AppLogger.info("==========================================================");
 
             if (isBlank(peripheralServer.getProgram1CPath()) || isBlank(peripheralServer.getDatabasePath())) {
                 return new ExchangeResult(false, "У периферийного сервера не заполнены пути.");
@@ -432,7 +432,6 @@ public class ExchangeService {
                     if (logResult.isSuccess()) {
                         successfulLogResult = logResult;
                         st.mark("лог скачан");
-                        AppLogger.milestone("Выгрузка на периферии завершена успешно с попытки " + attempt + ".");
                         break;
                     }
 
@@ -493,9 +492,11 @@ public class ExchangeService {
                 ExchangeStateStore.finish(peripheralServer, ExchangeStatus.SUCCESS,
                         "Выгрузка из периферийной базы завершена, файл передан в ЦБ", 0, mainOpId);
 
+                AppLogger.result(st.resultText(stageLabel, true));
+                stageLogged = true;
+
                 ExchangeStateStore.begin(peripheralServer, ExchangeStage.LOAD_TO_CENTER, mainOpId);
                 ExchangeResult loadResult = loadToCenter(centralServer, peripheralServer, mainOpId);
-                st.mark("загрузка в центр завершена");
                 ExchangeStateStore.finish(peripheralServer, loadResult.isSuccess() ? ExchangeStatus.SUCCESS : ExchangeStatus.FAILED,
                         loadResult.getMessage(), 0, mainOpId);
                 allSuccess = loadResult.isSuccess();
@@ -514,7 +515,9 @@ public class ExchangeService {
             AppLogger.error("КРИТИЧЕСКАЯ ОШИБКА: " + e.getMessage());
             return new ExchangeResult(false, "Критическая ошибка: " + e.getMessage());
         } finally {
-            AppLogger.result(st.summaryLine());
+            if (!stageLogged) {
+                AppLogger.result(st.resultText(stageLabel, false));
+            }
             ExchangeStateStore.failIfRunning(peripheralServer, "Выгрузка из периферийной базы не завершена; подробности в журнале приложения", mainOpId);
             AppLogger.popOperationId();
             AppLogger.clearContextDbSign();
@@ -533,10 +536,10 @@ public class ExchangeService {
         String previousContext = AppLogger.getContextDbSign();
         AppLogger.setContextDbSign(centralServer.getDbSign() != null ? centralServer.getDbSign().trim() : "");
         StageTimer st = new StageTimer(4, "загрузка в центр " + centralServer.getName());   
+        boolean stageSuccess = false;
+        String stageLabel = "Загрузка в центр из " + peripheralServer.getName();
 
         try {
-            AppLogger.milestone(">>> НАЧАЛО ЗАГРУЗКИ В ЦЕНТРАЛЬНУЮ БАЗУ: " + centralServer.getName() + " <<<");
-
             if (!checkServerAvailabilityThorough(centralServer, "загрузка в центральную базу")) {
                 return new ExchangeResult(false, "Загрузка отменена: центральный компьютер недоступен по Ping.");
             }
@@ -621,7 +624,7 @@ public class ExchangeService {
                     }
                     if (logResult.isSuccess()) {
                         st.mark("лог скачан");
-                        AppLogger.milestone(">>> ЗАГРУЗКА В ЦЕНТР УСПЕШНО ЗАВЕРШЕНА <<<");
+                        stageSuccess = true;
                         return new ExchangeResult(true, "Загрузка в центр завершена успешно");
                     } else {
                         AppLogger.warn("Попытка загрузки в центр " + attempt + " завершилась ошибкой.");
@@ -660,7 +663,7 @@ public class ExchangeService {
             AppLogger.error("Ошибка при загрузке в центр: " + e.getMessage());
             return new ExchangeResult(false, "Ошибка: " + e.getMessage());
         } finally {
-            AppLogger.result(st.summaryLine());
+            AppLogger.result(st.resultText(stageLabel, stageSuccess));
             AppLogger.popOperationId();
             AppLogger.setContextDbSign(previousContext);
         }
@@ -784,12 +787,10 @@ public class ExchangeService {
         String previousContext = AppLogger.getContextDbSign();
         AppLogger.setContextDbSign(peripheralServer.getDbSign() != null ? peripheralServer.getDbSign().trim() : "");
         StageTimer st = new StageTimer(2, "загрузка в периферию " + peripheralServer.getName()); 
+        boolean stageSuccess = false;
+        String stageLabel = "Загрузка в " + peripheralServer.getName();
 
         try {
-            AppLogger.info("==========================================================");
-            AppLogger.milestone(">>> НАЧАЛО ЗАГРУЗКИ В ПЕРИФЕРИЙНУЮ БАЗУ: " + peripheralServer.getName() + " <<<");
-            AppLogger.info("==========================================================");
-
             if (!checkServerAvailabilityThorough(peripheralServer, "загрузка в периферийную базу")) {
                 return new ExchangeResult(false, "Загрузка отменена: периферийный компьютер недоступен по Ping.");
             }
@@ -875,7 +876,7 @@ public class ExchangeService {
 
                     if (logResult.isSuccess()) {
                         st.mark("лог скачан");
-                        AppLogger.milestone(">>> ЗАГРУЗКА НА " + peripheralServer.getName() + " УСПЕШНО ЗАВЕРШЕНА <<<");
+                        stageSuccess = true;
                         return new ExchangeResult(true, "Загрузка на периферию завершена успешно");
                     } else {
                         AppLogger.warn("Попытка загрузки " + attempt + " завершилась ошибкой.");
@@ -915,7 +916,7 @@ public class ExchangeService {
             AppLogger.error(">>> ОШИБКА ЗАГРУЗКИ НА " + peripheralServer.getName() + ": " + e.getMessage() + " <<<");
             return new ExchangeResult(false, "Ошибка: " + e.getMessage());
         } finally {
-            AppLogger.result(st.summaryLine());
+            AppLogger.result(st.resultText(stageLabel, stageSuccess));
             AppLogger.popOperationId();
             AppLogger.setContextDbSign(previousContext);
         }

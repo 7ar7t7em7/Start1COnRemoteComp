@@ -747,8 +747,8 @@ public class MainController {
                     //AppLogger.error("Процесс завершен с ошибкой: " + result.getMessage());
                 }
 
-                // Итоговая сводка по этапам в порядке нумерации
-                StageTimer.reportAll("СВОДКА ПО ВЫГРУЗКЕ ИЗ ЦЕНТРА: " + centralServer.getName());
+                // Итоговая строка по операции
+                StageTimer.reportAll("Выгрузка из центра", result.isSuccess());
                 return null;
             }
         };
@@ -795,9 +795,9 @@ public class MainController {
                     AppLogger.error("Процесс завершен с ошибкой: " + result.getMessage());
                 }
 
-                // Итоговая сводка по этапам в порядке нумерации
-                StageTimer.reportAll("СВОДКА ПО ВЫГРУЗКЕ ИЗ ПЕРИФЕРИИ И ЗАГРУЗКЕ В ЦЕНТР: "
-                        + peripheralServer.getName());
+                // Итоговая строка по операции
+                StageTimer.reportAll("Выгрузка из периферии и загрузка в центр "
+                        + peripheralServer.getName(), result.isSuccess());
                 return null;
             }
         };
@@ -947,22 +947,18 @@ public class MainController {
             protected Void call() {
                 // Обнуляем реестр этапов: сводка будет только по этому полному обмену
                 StageTimer.resetRegistry();
-
-                AppLogger.info("==========================================================");
-                AppLogger.milestone("НАЧАЛО ПОЛНОГО ОБМЕНА ДЛЯ: " + peripheralServer.getName());
-                AppLogger.info("==========================================================");
+                AppLogger.operation("Полный обмен " + peripheralServer.getName() + " — старт");
 
                 // Все четыре этапа одной операцией: ручной и автообмен не перемешаются
                 ExchangeService.ExchangeResult result =
                         ExchangeService.fullExchange(peripheralServer, finalCentral);
-                if (result.isSuccess()) {
-                    AppLogger.milestone("ПОЛНЫЙ ОБМЕН ДЛЯ " + peripheralServer.getName() + " УСПЕШНО ЗАВЕРШЕН.");
-                } else {
-                    AppLogger.error("Полный обмен прерван: " + result.getMessage());
+                if (!result.isSuccess()) {
+                    AppLogger.error("Полный обмен " + peripheralServer.getName()
+                            + " прерван: " + result.getMessage());
                 }
 
-                // Итоговая сводка по этапам в порядке нумерации
-                StageTimer.reportAll("СВОДКА ПОЛНОГО ОБМЕНА: " + peripheralServer.getName());
+                // Итоговая строка по обмену
+                StageTimer.reportAll("Полный обмен " + peripheralServer.getName(), result.isSuccess());
                 return null;
             }
         };

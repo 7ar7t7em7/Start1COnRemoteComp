@@ -37,10 +37,10 @@ public class StageTimer {
     public long startedAt()  { return marks.isEmpty() ? 0 : marks.values().iterator().next(); }
     public long finishedAt() { long v = 0; for (long x : marks.values()) v = x; return v; }
 
-    /** Одна строка для окна: номер этапа, название и длительность. */
-    public String summaryLine() {
-        String label = (stageNo > 0 ? "Этап " + stageNo + "/4 " : "") + "«" + title + "»";
-        return label + " — " + String.format("%.1f с", durationSeconds());
+    /** Одна строка результата: действие, статус и длительность. */
+    public String resultText(String label, boolean success) {
+        return label + " — " + (success ? "успешно" : "ошибка")
+                + ", " + String.format("%.1f с", durationSeconds());
     }
 
     private double durationSeconds() {
@@ -49,7 +49,7 @@ public class StageTimer {
     }
 
     /** Сводка в порядке нумерации этапов, а не в порядке вложенности вызовов. */
-    public static void reportAll(String header) {
+    public static void reportAll(String label, boolean success) {
         List<StageTimer> sorted = new ArrayList<>(registry);
         sorted.sort(Comparator.comparingInt(t -> t.stageNo));
         long start = Long.MAX_VALUE;
@@ -59,10 +59,12 @@ public class StageTimer {
             start = Math.min(start, t.startedAt());
             end = Math.max(end, t.finishedAt());
         }
+        String status = success ? "успешно" : "ошибка";
         if (start == Long.MAX_VALUE) {
-            AppLogger.result(header + " — нет данных");
+            AppLogger.result(label + " — " + status + ", нет данных");
         } else {
-            AppLogger.result(header + " — " + String.format("%.1f с", (end - start) / 1000.0));
+            AppLogger.result(label + " — " + status + ", "
+                    + String.format("%.1f с", (end - start) / 1000.0));
         }
     }
 

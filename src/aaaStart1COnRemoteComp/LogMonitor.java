@@ -179,7 +179,6 @@ public class LogMonitor {
 				}
 
 				if (successCount >= expectedOperations) {
-					AppLogger.result("В лог-файле найдено " + successCount + " маркеров успешного завершения. Всё готово.");
 					break; // Выходим из цикла, чтобы скачать лог целиком
 				}
 
