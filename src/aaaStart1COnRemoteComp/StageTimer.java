@@ -1,9 +1,7 @@
 package aaaStart1COnRemoteComp;
 
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,43 +37,40 @@ public class StageTimer {
     public long startedAt()  { return marks.isEmpty() ? 0 : marks.values().iterator().next(); }
     public long finishedAt() { long v = 0; for (long x : marks.values()) v = x; return v; }
 
-    /** Подробный блок по этапу — печатается на месте, когда этап закончился. */
-    public String summary() {
-        if (marks.isEmpty()) return "Этап " + title + ": меток нет";
-
-        StringBuilder sb = new StringBuilder("Этап " + title + " — тайминг:");
-        String prev = null;
-        for (Map.Entry<String, Long> e : marks.entrySet()) {
-            sb.append("\n   ").append(String.format("%-34s", e.getKey())).append(hhmmss(e.getValue()));
-            if (prev != null) {
-                sb.append(String.format("   +%.1f с", (e.getValue() - marks.get(prev)) / 1000.0));
-            }
-            prev = e.getKey();
-        }
-        sb.append("\n   ").append(String.format("%-34s", "ИТОГО"))
-          .append(String.format("%.1f с", (finishedAt() - startedAt()) / 1000.0));
-        return sb.toString();
+    /** Одна строка для окна: номер этапа, название и длительность. */
+    public String summaryLine() {
+        String label = (stageNo > 0 ? "Этап " + stageNo + "/4 " : "") + "«" + title + "»";
+        return label + " — " + String.format("%.1f с", durationSeconds());
     }
 
-    /** Одна строка для итоговой сводки: номер, название, длительность, интервал. */
-    public String oneLine() {
-        String label = (stageNo > 0 ? stageNo + "/4 " : "") + title;
-        if (marks.isEmpty()) return String.format("%-46s без меток", label);
-        return String.format("%-46s %6.1f с   %s → %s", label,
-                (finishedAt() - startedAt()) / 1000.0, hhmmss(startedAt()), hhmmss(finishedAt()));
+    private double durationSeconds() {
+        if (marks.isEmpty()) return 0;
+        return (finishedAt() - startedAt()) / 1000.0;
     }
 
     /** Сводка в порядке нумерации этапов, а не в порядке вложенности вызовов. */
     public static void reportAll(String header) {
         List<StageTimer> sorted = new ArrayList<>(registry);
         sorted.sort(Comparator.comparingInt(t -> t.stageNo));
-        StringBuilder sb = new StringBuilder(header);
-        for (StageTimer t : sorted) sb.append("\n   ").append(t.oneLine());
-        AppLogger.milestone(sb.toString());
+        long start = Long.MAX_VALUE;
+        long end = 0;
+        for (StageTimer t : sorted) {
+            if (t.marks.isEmpty()) continue;
+            start = Math.min(start, t.startedAt());
+            end = Math.max(end, t.finishedAt());
+        }
+        if (start == Long.MAX_VALUE) {
+            AppLogger.result(header + " — нет данных");
+        } else {
+            AppLogger.result(header + " — " + String.format("%.1f с", (end - start) / 1000.0));
+        }
     }
 
     public static String hhmmss(long epochMillis) {
         if (epochMillis <= 0) return "--:--:--";
-        return new SimpleDateFormat("HH:mm:ss").format(new Date(epochMillis));
+        return java.time.LocalTime.from(
+                java.time.Instant.ofEpochMilli(epochMillis)
+                        .atZone(java.time.ZoneId.systemDefault()))
+                .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"));
     }
 }

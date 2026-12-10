@@ -179,7 +179,7 @@ public class LogMonitor {
 				}
 
 				if (successCount >= expectedOperations) {
-					AppLogger.milestone("В лог-файле найдено " + successCount + " маркеров успешного завершения. Всё готово.");
+					AppLogger.result("В лог-файле найдено " + successCount + " маркеров успешного завершения. Всё готово.");
 					break; // Выходим из цикла, чтобы скачать лог целиком
 				}
 
@@ -195,7 +195,7 @@ public class LogMonitor {
 		    AppLogger.info("Лог-файл 1С скачан с сервера: " + downloadedFile.getAbsolutePath() + " (Размер: " + sizeInKb + " КБ)");
 		    try {
 		        LogTimeline lt = LogTimeline.parse(downloadedFile, java.nio.charset.Charset.forName("windows-1251"));
-		        AppLogger.milestone(lt.toString());
+		        AppLogger.oneC(lt.toString());
 		    } catch (Exception e) {
 		        AppLogger.error("Не удалось разобрать таймлайн лога: " + e.getMessage());
 		    }

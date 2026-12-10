@@ -289,7 +289,7 @@ public class ExchangeService {
             AppLogger.error("КРИТИЧЕСКАЯ ОШИБКА В ПРОЦЕССЕ ВЫГРУЗКИ: " + e.getMessage());
             return new ExchangeResult(false, "Критическая ошибка: " + e.getMessage());
         } finally {
-            AppLogger.info(st.summary());
+            AppLogger.result(st.summaryLine());
             for (ServerInfo target : targets) {
                 ExchangeStateStore.failIfRunning(target, "Выгрузка из центральной базы не завершена; подробности в журнале приложения", mainOpId);
             }
@@ -514,7 +514,7 @@ public class ExchangeService {
             AppLogger.error("КРИТИЧЕСКАЯ ОШИБКА: " + e.getMessage());
             return new ExchangeResult(false, "Критическая ошибка: " + e.getMessage());
         } finally {
-            AppLogger.info(st.summary());
+            AppLogger.result(st.summaryLine());
             ExchangeStateStore.failIfRunning(peripheralServer, "Выгрузка из периферийной базы не завершена; подробности в журнале приложения", mainOpId);
             AppLogger.popOperationId();
             AppLogger.clearContextDbSign();
@@ -660,7 +660,7 @@ public class ExchangeService {
             AppLogger.error("Ошибка при загрузке в центр: " + e.getMessage());
             return new ExchangeResult(false, "Ошибка: " + e.getMessage());
         } finally {
-            AppLogger.info(st.summary());
+            AppLogger.result(st.summaryLine());
             AppLogger.popOperationId();
             AppLogger.setContextDbSign(previousContext);
         }
@@ -915,7 +915,7 @@ public class ExchangeService {
             AppLogger.error(">>> ОШИБКА ЗАГРУЗКИ НА " + peripheralServer.getName() + ": " + e.getMessage() + " <<<");
             return new ExchangeResult(false, "Ошибка: " + e.getMessage());
         } finally {
-            AppLogger.info(st.summary());
+            AppLogger.result(st.summaryLine());
             AppLogger.popOperationId();
             AppLogger.setContextDbSign(previousContext);
         }

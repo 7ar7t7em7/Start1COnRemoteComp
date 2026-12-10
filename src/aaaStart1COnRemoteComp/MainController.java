@@ -2,6 +2,8 @@ package aaaStart1COnRemoteComp;
 
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
+import javafx.collections.transformation.FilteredList;
+import javafx.beans.property.ReadOnlyStringWrapper;
 import javafx.concurrent.Task;
 import javafx.fxml.FXML;
 import javafx.geometry.Pos;
@@ -10,9 +12,6 @@ import javafx.scene.control.*;
 import javafx.scene.control.SelectionMode;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
-import javafx.scene.layout.Priority;
-import javafx.scene.layout.Pane;
-import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
 
 import java.io.IOException;
@@ -20,7 +19,6 @@ import java.io.File;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.Predicate;
 
 public class MainController {
 
@@ -38,22 +36,33 @@ public class MainController {
     private Button readDbButton;
 
     @FXML
-    private ListView<LogEntry> logArea;
+    private TableView<LogEntry> logArea;
+
+    @FXML
+    private TableColumn<LogEntry, String> colLogTime;
+    @FXML
+    private TableColumn<LogEntry, String> colLogDb;
+    @FXML
+    private TableColumn<LogEntry, String> colLogOp;
+    @FXML
+    private TableColumn<LogEntry, String> colLogMessage;
+
+    @FXML
+    private TextField logOpFilter;
+    @FXML
+    private TextField logDbFilter;
+
+    private FilteredList<LogEntry> logFiltered;
 
     private final ObservableList<ServerInfo> servers = FXCollections.observableArrayList();
-    private ComboBox<String> logFilterBox;
-    private CheckBox milestoneOnlyCheckbox;
     private AutoExchangeManager autoExchange;
-
-    // Копия последнего применённого фильтра (база), чтобы переустановить его после пополнения списка
-    private String currentLogFilterName;
 
 
     @FXML
     private void initialize() {
-        // Связываем UI с логгером (фабрика ячеек задается внутри AppLogger)
-        AppLogger.setUiLogArea(logArea);
-        AppLogger.info("Каталог данных приложения: " + AppPaths.base());
+        // Таблица журнала: колонки, фильтры, контекстное меню
+        setupLogTable();
+        AppLogger.service("Каталог данных приложения: " + AppPaths.base());
 
         // Настройка ячейки для лога (множественное выделение)
         logArea.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
@@ -66,7 +75,7 @@ public class MainController {
         copySingleItem.setOnAction(e -> {
             LogEntry selected = logArea.getSelectionModel().getSelectedItem();
             if (selected != null) {
-                copyToClipboard(selected.getText());
+                copyToClipboard(selected.getDisplayLine());
             }
         });
 
@@ -77,7 +86,7 @@ public class MainController {
             if (!selectedItems.isEmpty()) {
                 StringBuilder sb = new StringBuilder();
                 for (LogEntry entry : selectedItems) {
-                    sb.append(entry.getText()).append("\n");
+                    sb.append(entry.getDisplayLine()).append("\n");
                 }
                 copyToClipboard(sb.toString().trim());
             }
@@ -88,7 +97,7 @@ public class MainController {
             if (!logArea.getItems().isEmpty()) {
                 StringBuilder sb = new StringBuilder();
                 for (LogEntry entry : logArea.getItems()) {
-                    sb.append(entry.getText()).append("\n");
+                    sb.append(entry.getDisplayLine()).append("\n");
                 }
                 copyToClipboard(sb.toString().trim());
             }
@@ -357,122 +366,95 @@ public class MainController {
         } catch (IOException e) {
             showWarning("Не удалось загрузить список серверов:\n" + e.getMessage());
         }
-
-        // ==== Фильтр лога ====
-        setupLogFilter();
     }
 
 
     // ============================================================
-    //  ФИЛЬТР ЛОГА
+    //  ЖУРНАЛ: ТАБЛИЦА И ФИЛЬТРЫ
     // ============================================================
 
-    private void setupLogFilter() {
-        logFilterBox = new ComboBox<>();
-        logFilterBox.setMaxWidth(Double.MAX_VALUE);
-        refreshLogFilterItems();
+    private void setupLogTable() {
+        colLogTime.setCellValueFactory(p -> new ReadOnlyStringWrapper(p.getValue().getTimeText()));
+        colLogDb.setCellValueFactory(p -> new ReadOnlyStringWrapper(
+                p.getValue().getDbSign() == null ? "" : p.getValue().getDbSign()));
+        colLogOp.setCellValueFactory(p -> new ReadOnlyStringWrapper(
+                p.getValue().getFullOpId() == null ? "" : p.getValue().getFullOpId()));
+        colLogMessage.setCellValueFactory(p -> new ReadOnlyStringWrapper(
+                p.getValue().getText() == null ? "" : p.getValue().getText()));
 
-        milestoneOnlyCheckbox = new CheckBox("Только ключевые сообщения обмена");
-        milestoneOnlyCheckbox.setSelected(true); // По умолчанию включено
-
-        // Слушатели
-        logFilterBox.valueProperty().addListener((obs, oldVal, sel) -> applyLogFilter());
-        milestoneOnlyCheckbox.selectedProperty().addListener((obs, oldVal, sel) -> applyLogFilter());
-
-        // Вёрстка
-        if (logArea.getParent() instanceof Pane parentPane) {
-            VBox logBox = new VBox(4);
-            VBox.setVgrow(logArea, Priority.ALWAYS);
-
-            int idx = parentPane.getChildren().indexOf(logArea);
-            if (idx >= 0) {
-                logBox.getChildren().add(logFilterBox);
-                logBox.getChildren().add(milestoneOnlyCheckbox); // Добавляем чекбокс
-                logBox.getChildren().add(logArea);
-                parentPane.getChildren().add(idx, logBox);
+        // Цвет строки по уровню
+        logArea.setRowFactory(tv -> new TableRow<>() {
+            @Override
+            protected void updateItem(LogEntry item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setStyle("");
+                } else if (item.getLevel() == AppLogger.Level.ERROR) {
+                    setStyle("-fx-text-fill: red;");
+                } else if (item.getLevel() == AppLogger.Level.WARN) {
+                    setStyle("-fx-text-fill: #b35c00;");
+                } else {
+                    setStyle("");
+                }
             }
-        }
+        });
 
-        // Чекбокс по умолчанию включён — применяем фильтр сразу, иначе до первого
-        // переключения в окне видны все сообщения.
+        // Детали — в подсказке, в таблице только короткая строка
+        colLogMessage.setCellFactory(col -> new TableCell<>() {
+            @Override
+            protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                setText(empty ? null : item);
+                LogEntry entry = getTableRow() == null ? null : getTableRow().getItem();
+                if (entry != null && entry.getDetails() != null && !entry.getDetails().isBlank()) {
+                    Tooltip tip = new Tooltip(entry.getDetails());
+                    tip.setWrapText(true);
+                    tip.setMaxWidth(600);
+                    setTooltip(tip);
+                } else {
+                    setTooltip(null);
+                }
+            }
+        });
+
+        logArea.setPlaceholder(new Label("Нет сообщений"));
+
+        logFiltered = new FilteredList<>(AppLogger.getUiLogData(), e -> true);
+        logArea.setItems(logFiltered);
+
+        if (logOpFilter != null) {
+            logOpFilter.textProperty().addListener((obs, oldVal, val) -> applyLogFilter());
+        }
+        if (logDbFilter != null) {
+            logDbFilter.textProperty().addListener((obs, oldVal, val) -> applyLogFilter());
+        }
         applyLogFilter();
     }
 
-
-    /** Обновляет список баз в комбобоксе (вызывается после изменения списка серверов). */
-    private void refreshLogFilterItems() {
-        if (logFilterBox == null) return;
-        String current = logFilterBox.getValue();
-        if (current == null) current = currentLogFilterName;
-
-        logFilterBox.getItems().setAll("Все базы");
-        for (ServerInfo s : servers) {
-            if (notBlank(s.getName())) {
-                logFilterBox.getItems().add(s.getName());
-            }
-        }
-        logFilterBox.setValue(current != null && logFilterBox.getItems().contains(current) ? current : "Все базы");
-    }
-
-    /** Применяет выбранный фильтр к отображению лога. */
+    /** Фильтр окна: виды ОПЕРАЦИЯ/РЕЗУЛЬТАТ/ПРОБЛЕМА (+ WARN/ERROR), ID и база по префиксу. */
     private void applyLogFilter() {
-        String sel = logFilterBox.getValue();
-        boolean milestoneOnly = milestoneOnlyCheckbox != null && milestoneOnlyCheckbox.isSelected();
+        if (logFiltered == null) return;
 
-        // В режиме «только ключевые» предупреждения и ошибки показываем всегда:
-        // иначе именно проблемы исчезают из окна.
-        Predicate<LogEntry> predicate = entry -> !milestoneOnly
-                || entry.isMilestone()
-                || entry.getLevel() != AppLogger.Level.INFO;
+        String op = logOpFilter == null || logOpFilter.getText() == null
+                ? "" : logOpFilter.getText().trim().toLowerCase();
+        String db = logDbFilter == null || logDbFilter.getText() == null
+                ? "" : logDbFilter.getText().trim().toLowerCase();
 
-        if (sel != null && !sel.equals("Все базы")) {
-            ServerInfo selSrv = null;
-            for (ServerInfo s : servers) {
-                if (s.getName() != null && s.getName().equals(sel)) {
-                    selSrv = s;
-                    break;
-                }
+        logFiltered.setPredicate(entry -> {
+            if (!entry.getCategory().isVisibleInUi()
+                    && entry.getLevel() == AppLogger.Level.INFO) {
+                return false;
             }
-            
-            if (selSrv != null) {
-                currentLogFilterName = selSrv.getName();
-                final String sign = selSrv.getDbSign() != null ? selSrv.getDbSign().trim() : "";
-
-                // Ищем ПОЛНЫЕ ID операций, в которых участвовала эта база
-                java.util.Set<String> relevantFullIds = new java.util.HashSet<>();
-                for (LogEntry entry : AppLogger.getUiLogData()) {
-                    if (sign.equals(entry.getDbSign())) {
-                        if (entry.getFullOpId() != null && !entry.getFullOpId().isEmpty()) {
-                            relevantFullIds.add(entry.getFullOpId());
-                        }
-                    }
-                }
-
-                // Показываем строки, если:
-                // 1. База совпадает
-                // 2. ИЛИ полный ID операции начинается с одного из найденных (чтобы захватить родительские вызовы)
-                // 3. НО не показываем другие ветки (например, DP-959, если мы ищем DP-532)
-                predicate = predicate.and(entry -> {
-                    if (sign.equals(entry.getDbSign())) return true;
-                    
-                    if (entry.getFullOpId() == null || entry.getFullOpId().isEmpty()) return false;
-                    
-                    // Если текущая строка принадлежит искомой базе или является её родителем (например, корневой UC-7753)
-                    for (String relevantId : relevantFullIds) {
-                        if (entry.getFullOpId().equals(relevantId) || relevantId.startsWith(entry.getFullOpId())) {
-                            return true;
-                        }
-                    }
-                    return false;
-                });
-            } else {
-                currentLogFilterName = null;
+            if (!op.isEmpty()) {
+                String id = entry.getFullOpId() == null ? "" : entry.getFullOpId().toLowerCase();
+                if (!id.startsWith(op)) return false;
             }
-        } else {
-            currentLogFilterName = null;
-        }
-
-        AppLogger.setUiLogFilter(predicate);
+            if (!db.isEmpty()) {
+                String sign = entry.getDbSign() == null ? "" : entry.getDbSign().toLowerCase();
+                if (!sign.startsWith(db)) return false;
+            }
+            return true;
+        });
     }
 
 
@@ -556,7 +538,6 @@ public class MainController {
             dialog.applyToServer(newServer);
             servers.add(newServer);
             rebuildTree();
-            refreshLogFilterItems();
             saveServers();
         }
     }
@@ -592,7 +573,6 @@ public class MainController {
                     }
                 }
                 rebuildTree();
-                refreshLogFilterItems();
                 saveServers();
                 selectByName(server.getName());
             }
@@ -613,7 +593,6 @@ public class MainController {
             if (response == ButtonType.OK) {
                 servers.remove(selected);
                 rebuildTree();
-                refreshLogFilterItems();
                 saveServers();
             }
         });
@@ -664,7 +643,6 @@ public class MainController {
 
             servers.addAll(newServers);
             rebuildTree();
-            refreshLogFilterItems();
             saveServers();
 
             TreeItem<ServerInfo> parentItem = findTreeItem(treeTableView.getRoot(), selected.getName());
@@ -686,7 +664,6 @@ public class MainController {
         if (!effectiveReadOnly && dialog.isOkClicked()) {
             dialog.applyToServer(server);
             rebuildTree();
-            refreshLogFilterItems();
             saveServers();
             selectByName(server.getName());
         }
