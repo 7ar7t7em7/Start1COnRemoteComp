@@ -25,8 +25,8 @@ public class AutoExchangeManager {
     /** Задержка первого обмена после включения галочки — защита от мисклика. */
     private static final long FIRST_DELAY_MS = 5_000;
     /** Быстрый повтор при сбоях этапов 1–3. */
-    private static final long QUICK_RETRY_MS = 5 * 60 * 1000;
-    private static final int MAX_QUICK_RETRIES = 3;
+    private static final long QUICK_RETRY_MS = 60_000L;
+    private static final int MAX_QUICK_RETRIES = 10;
     /** Период проверки сроков планировщиком. */
     private static final long TICK_MS = 2_000;
 
@@ -232,7 +232,8 @@ public class AutoExchangeManager {
 
     /**
      * Планирует следующую попытку с учётом этапа сбоя.
-     * Этапы 1–3 — быстрый повтор (до 3 раз), этап 4 — только следующий цикл.
+     * Этапы 1–3 — быстрый повтор через минуту, до 10 раз; после 10 неудач
+     * автообмен ПБ блокируется. Этап 4 — только следующий цикл.
      */
     private void scheduleFailure(ServerInfo peripheral, String message, ExchangeStage stage) {
         String id = peripheral.getId();
@@ -246,6 +247,22 @@ public class AutoExchangeManager {
         }
         int retries = quickRetries.merge(id, 1, Integer::sum);
         boolean quick = stage != ExchangeStage.LOAD_TO_CENTER && retries <= MAX_QUICK_RETRIES;
+
+        if (stage != ExchangeStage.LOAD_TO_CENTER && retries > MAX_QUICK_RETRIES) {
+            String reason = MAX_QUICK_RETRIES + " неудачных попыток автообмена подряд"
+                    + (stage == null ? "" : " (этап " + stageLabel(stage) + ")");
+            if (enabledIds.contains(id)) {
+                BlockedServers.block(peripheral, reason);
+                ProblemLog.write("БЛОКИРОВКА", peripheral, reason + ". Последняя ошибка: " + message);
+                AppLogger.error("АВТООБМЕН: ПБ «" + peripheral.getName()
+                        + "» заблокирована: " + reason + ".");
+            }
+            quickRetries.remove(id);
+            retryAt.remove(id);
+            uiRefresh.run();
+            return;
+        }
+
         long delay = quick ? QUICK_RETRY_MS : intervalMs(peripheral);
         // ПБ могли выключить, пока шёл обмен: тогда следующий срок не нужен.
         if (enabledIds.contains(id)) {
@@ -261,7 +278,7 @@ public class AutoExchangeManager {
         }
         text.append(": ").append(message == null || message.isBlank() ? "без описания" : message);
         text.append(". Следующая попытка через ")
-                .append(quick ? "5 минут" : intervalMinutes(peripheral) + " минут")
+                .append(quick ? "1 минуту" : intervalMinutes(peripheral) + " минут")
                 .append(quick ? " (быстрый повтор " + retries + " из " + MAX_QUICK_RETRIES + ")" : "");
         AppLogger.warn(text.toString());
         uiRefresh.run();
