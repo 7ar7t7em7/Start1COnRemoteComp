@@ -249,15 +249,6 @@ public class MainController {
                 }
             });
             
-            // НОВЫЙ ПУНКТ: Полный обмен
-            MenuItem fullExchangeItem = new MenuItem("Полный обмен");
-            fullExchangeItem.setOnAction(e -> {
-                ServerInfo s = row.getItem();
-                if (s != null && !s.isCentral()) {
-                    onFullExchange(s);
-                }
-            });
-
             // Автообмен для выбранной периферийной базы (галочка)
             CheckMenuItem autoExchangeItem = new CheckMenuItem("Автообмен");
             autoExchangeItem.setOnAction(e -> {
@@ -296,7 +287,7 @@ public class MainController {
                 if (s != null) onPingServer(s);
             });
 
-            ContextMenu menu = new ContextMenu(exchangeItem, fullExchangeItem, autoExchangeItem,
+            ContextMenu menu = new ContextMenu(exchangeItem, autoExchangeItem,
                     stopAutoExchangeItem, unblockItem, new SeparatorMenuItem(), pingItem, editItem);
             row.setContextMenu(menu);
 
@@ -322,9 +313,6 @@ public class MainController {
                     exchangeItem.setText(s.isCentral()
                             ? "Выгрузить из центра - Загрузить в периферию"
                             : "Выгрузить из периферии - Загрузить в центр");
-                    
-                    // Показываем "Полный обмен" только для периферийных баз
-                    fullExchangeItem.setVisible(!s.isCentral());
 
                     // "Автообмен" — только для периферии, с текущим состоянием галочки
                     autoExchangeItem.setVisible(!s.isCentral());
@@ -968,54 +956,5 @@ public class MainController {
         else if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) form = "минуты";
         else form = "минут";
         return m + " " + form;
-    }
-    
-    private void onFullExchange(ServerInfo peripheralServer) {
-        // Ищем центральную базу для этой периферии
-        ServerInfo centralServer = null;
-        for (ServerInfo s : servers) {
-            if (s.getName() != null && s.getName().equals(peripheralServer.getParentName())) {
-                centralServer = s;
-                break;
-            }
-        }
-
-        if (centralServer == null) {
-            showWarning("Не найдена центральная база для " + peripheralServer.getName());
-            return;
-        }
-
-        final ServerInfo finalCentral = centralServer;
-
-        Task<Void> fullExchangeTask = new Task<>() {
-            @Override
-            protected Void call() {
-                // Обнуляем реестр этапов: сводка будет только по этому полному обмену
-                StageTimer.resetRegistry();
-                AppLogger.operation("Полный обмен " + peripheralServer.getName() + " — старт");
-
-                // Все четыре этапа одной операцией: ручной и автообмен не перемешаются
-                ExchangeService.ExchangeResult result =
-                        ExchangeService.fullExchange(peripheralServer, finalCentral);
-                if (!result.isSuccess()) {
-                    AppLogger.error("Полный обмен " + peripheralServer.getName()
-                            + " прерван: " + result.getMessage());
-                }
-
-                // Итоговая строка по обмену
-                StageTimer.reportAll("Полный обмен " + peripheralServer.getName(), result.isSuccess());
-                return null;
-            }
-        };
-
-        fullExchangeTask.setOnFailed(e -> {
-            Throwable ex = fullExchangeTask.getException();
-            AppLogger.error("Критическая ошибка в фоновом потоке (Полный обмен): " + ex.getMessage());
-            javafx.application.Platform.runLater(() -> showWarning("Произошла ошибка при полном обмене. Подробности в логе."));
-        });
-
-        Thread thread = new Thread(fullExchangeTask);
-        thread.setDaemon(true);
-        thread.start();
     }
 }
