@@ -359,7 +359,6 @@ public class MainController {
             autoExchange = new AutoExchangeManager(
                     () -> javafx.application.Platform.runLater(treeTableView::refresh));
             autoExchange.updateServers(servers);
-            autoExchange.load();
             rebuildTree();
             autoExchange.start();
         } catch (IOException e) {

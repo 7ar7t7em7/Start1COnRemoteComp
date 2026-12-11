@@ -68,7 +68,9 @@ set AE_HOME=C:\ae
 - весь каталог `ae` (на старом ПК это `D:\ae`), а именно:
   - `Config\1c_servers.json` — обязательно;
   - `Config\exchange_state.json` — желательно (история состояний);
-  - `Config\autoexchange.json`, `Config\blocked.json` — если есть;
+  - `Config\blocked.json` — если есть;
+  - `Config\autoexchange.json` — больше не используется (выбор автообмена
+    не сохраняется), копировать не нужно;
   - `Utils\PSTools` — если используется PsExec;
   - `Logs` — по желанию;
   - `Temp` — не нужно, создастся сам.

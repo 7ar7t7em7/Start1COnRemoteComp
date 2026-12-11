@@ -1,16 +1,5 @@
 package aaaStart1COnRemoteComp;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.reflect.TypeToken;
-
-import java.io.IOException;
-import java.io.Reader;
-import java.io.Writer;
-import java.lang.reflect.Type;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -24,14 +13,14 @@ import java.util.concurrent.ConcurrentHashMap;
  * Для каждой включённой ПБ запускает полный обмен (выгрузка ЦБ → загрузка ПБ →
  * выгрузка ПБ → загрузка ЦБ), строго по одной базе за раз. Интервал берётся
  * из карточки ПБ (поле «Интервал обмена»), если не задан — 30 минут.
- * Выбор ПБ хранится в {@code D:\ae\Config\autoexchange.json}.
+ *
+ * Выбор ПБ не сохраняется: после запуска приложения автообмен выключен для
+ * всех, пользователь включает его вручную.
  *
  * Поведение при ошибках зависит от этапа: сбои этапов 1–3 повторяются через
  * 5 минут (не более 3 раз подряд), сбой этапа 4 — только в следующем цикле.
  */
 public class AutoExchangeManager {
-
-    private static final Path STATE_FILE = AppPaths.config().resolve("autoexchange.json");
 
     /** Задержка первого обмена после включения галочки — защита от мисклика. */
     private static final long FIRST_DELAY_MS = 5_000;
@@ -42,7 +31,6 @@ public class AutoExchangeManager {
     private static final long TICK_MS = 2_000;
 
     private final Runnable uiRefresh;
-    private final Path stateFile;
     private final Set<String> enabledIds = ConcurrentHashMap.newKeySet();
     /** Время последнего успешного обмена ПБ; срок считается как «оно + интервал из карточки». */
     private final Map<String, Long> lastSuccessAt = new ConcurrentHashMap<>();
@@ -54,48 +42,12 @@ public class AutoExchangeManager {
     private Thread schedulerThread;
 
     public AutoExchangeManager(Runnable uiRefresh) {
-        this(STATE_FILE, uiRefresh);
-    }
-
-    /** Конструктор с явным путём к файлу состояния (для проверок). */
-    AutoExchangeManager(Path stateFile, Runnable uiRefresh) {
-        this.stateFile = stateFile;
         this.uiRefresh = uiRefresh;
     }
 
     /** Обновляет снимок списка серверов (вызывается из UI-потока). */
     public void updateServers(List<ServerInfo> currentServers) {
         servers = new ArrayList<>(currentServers);
-    }
-
-    /** Читает сохранённый список ПБ. Вызывать после {@link #updateServers}. */
-    public void load() {
-        if (!Files.isRegularFile(stateFile)) {
-            return;
-        }
-        try (Reader reader = Files.newBufferedReader(stateFile, StandardCharsets.UTF_8)) {
-            Type type = new TypeToken<List<String>>() {}.getType();
-            List<String> ids = new Gson().fromJson(reader, type);
-            if (ids == null) {
-                return;
-            }
-            for (String id : ids) {
-                if (id == null || id.isBlank()) {
-                    continue;
-                }
-                ServerInfo server = findById(id.trim());
-                if (server != null && !server.isCentral()) {
-                    enabledIds.add(server.getId());
-                    retryAt.put(server.getId(), System.currentTimeMillis() + FIRST_DELAY_MS);
-                }
-            }
-            if (!enabledIds.isEmpty()) {
-                AppLogger.info("Автообмен: восстановлен список ПБ (" + enabledIds.size() + "): "
-                        + enabledNames());
-            }
-        } catch (Exception e) {
-            AppLogger.warn("Автообмен: не удалось прочитать " + stateFile + ": " + e.getMessage());
-        }
     }
 
     /** Запускает поток планировщика. Повторный вызов ничего не делает. */
@@ -142,7 +94,6 @@ public class AutoExchangeManager {
             quickRetries.remove(id);
             AppLogger.info("АВТООБМЕН: ПБ «" + server.getName() + "» выключена");
         }
-        save();
     }
 
     /** Выключает автообмен для всех ПБ (безопасная остановка). */
@@ -155,7 +106,6 @@ public class AutoExchangeManager {
         retryAt.clear();
         lastSuccessAt.clear();
         quickRetries.clear();
-        save();
         AppLogger.milestone("АВТООБМЕН: остановлен для всех ПБ: " + names);
     }
 
@@ -361,18 +311,6 @@ public class AutoExchangeManager {
             sb.append("«").append(server.getName()).append("»");
         }
         return sb.toString();
-    }
-
-    private void save() {
-        try {
-            Files.createDirectories(stateFile.getParent());
-            try (Writer writer = Files.newBufferedWriter(stateFile, StandardCharsets.UTF_8)) {
-                new GsonBuilder().setPrettyPrinting().create()
-                        .toJson(new ArrayList<>(enabledIds), writer);
-            }
-        } catch (IOException e) {
-            AppLogger.warn("Автообмен: не удалось сохранить " + stateFile + ": " + e.getMessage());
-        }
     }
 
     private static String normalize(String value) {
