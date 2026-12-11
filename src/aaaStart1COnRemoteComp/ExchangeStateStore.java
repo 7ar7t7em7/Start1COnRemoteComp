@@ -194,6 +194,22 @@ public final class ExchangeStateStore {
         return STATES.get(server.getId());
     }
 
+    /** Очищает сохранённое состояние обмена ПБ (пункт «Очистить» в колонке этапа). */
+    public static synchronized void clear(ServerInfo server) {
+        if (server == null || server.isCentral()) return;
+        server.ensureId();
+        ExchangeState state = STATES.get(server.getId());
+        if (state != null && state.getStatus() == ExchangeStatus.RUNNING) {
+            AppLogger.warn("Нельзя очистить состояние: для ПБ «" + server.getName()
+                    + "» идёт обмен.");
+            return;
+        }
+        if (STATES.remove(server.getId()) != null) {
+            persistAndNotify();
+            AppLogger.info("Состояние обмена ПБ «" + server.getName() + "» очищено.");
+        }
+    }
+
     private static void persistAndNotify() {
         try { saveInternal(); }
         catch (IOException e) { AppLogger.error("Не удалось сохранить состояние обмена: " + e.getMessage()); }

@@ -64,6 +64,10 @@ public class MainController {
 
     @FXML
     private void initialize() {
+        // Мягкое выделение строк дерева (вместо насыщенного синего Modena).
+        treeTableView.setStyle("-fx-selection-bar: #68d6f7;"
+                + " -fx-selection-bar-non-focused: #68d6f7;"
+                + " -fx-selection-bar-text: #000000;");
         // Таблица журнала: колонки, фильтры, контекстное меню
         setupLogTable();
         AppLogger.service("Каталог данных приложения: " + AppPaths.base());
@@ -184,6 +188,20 @@ public class MainController {
             return new javafx.beans.property.SimpleStringProperty(formatExchangeState(server));
         });
         colState.setCellFactory(_ -> new TreeTableCell<ServerInfo, String>() {
+            {
+                ContextMenu clearMenu = new ContextMenu();
+                MenuItem clearItem = new MenuItem("Очистить");
+                clearItem.setOnAction(e -> {
+                    ServerInfo server = getTreeTableRow() == null
+                            ? null : getTreeTableRow().getItem();
+                    if (server == null || server.isCentral()) return;
+                    ExchangeStateStore.clear(server);
+                    treeTableView.refresh();
+                });
+                clearMenu.getItems().add(clearItem);
+                setContextMenu(clearMenu);
+            }
+
             @Override
             protected void updateItem(String item, boolean empty) {
                 super.updateItem(item, empty);
