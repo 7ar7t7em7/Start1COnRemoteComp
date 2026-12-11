@@ -53,6 +53,8 @@ public class MainController {
     private ComboBox<String> logDbFilter;
 
     private FilteredList<LogEntry> logFiltered;
+    /** Автопрокрутка журнала включена по умолчанию; переключается в меню таблицы. */
+    private boolean autoScrollEnabled = true;
 
     private final ObservableList<ServerInfo> servers = FXCollections.observableArrayList();
     private AutoExchangeManager autoExchange;
@@ -104,6 +106,11 @@ public class MainController {
         });
 
         logContextMenu.getItems().addAll(copySingleItem, copySelectedItem, copyAllItem);
+        CheckMenuItem autoScrollItem = new CheckMenuItem("Автоскролл");
+        autoScrollItem.setSelected(autoScrollEnabled);
+        autoScrollItem.selectedProperty().addListener(
+                (obs, oldVal, newVal) -> autoScrollEnabled = newVal);
+        logContextMenu.getItems().addAll(new SeparatorMenuItem(), autoScrollItem);
         logArea.setContextMenu(logContextMenu);
 
         AppLogger.info("Приложение запущено.");
@@ -423,7 +430,7 @@ public class MainController {
 
         // Автопрокрутка к последней строке при добавлении записи.
         AppLogger.getUiLogData().addListener((ListChangeListener<LogEntry>) change -> {
-            if (logArea.getItems().isEmpty()) return;
+            if (!autoScrollEnabled || logArea.getItems().isEmpty()) return;
             javafx.application.Platform.runLater(
                     () -> logArea.scrollTo(logArea.getItems().size() - 1));
         });
