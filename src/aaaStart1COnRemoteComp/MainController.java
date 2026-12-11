@@ -57,6 +57,8 @@ public class MainController {
     private FilteredList<LogEntry> logFiltered;
     /** Автопрокрутка журнала включена по умолчанию; переключается в меню таблицы. */
     private boolean autoScrollEnabled = true;
+    /** Пока открыто контекстное меню дерева, не перерисовываем строки. */
+    private boolean treeContextMenuOpen;
 
     private final ObservableList<ServerInfo> servers = FXCollections.observableArrayList();
     private AutoExchangeManager autoExchange;
@@ -124,10 +126,11 @@ public class MainController {
         // Колонка «Автообмен»: обратный отсчёт перерисовываем раз в 5 секунд.
         javafx.animation.Timeline autoColTimer = new javafx.animation.Timeline(
                 new javafx.animation.KeyFrame(javafx.util.Duration.seconds(5),
-                        e -> treeTableView.refresh()));
+                        e -> refreshTreeSafely()));
         autoColTimer.setCycleCount(javafx.animation.Animation.INDEFINITE);
         autoColTimer.play();
-        ExchangeStateStore.setChangeListener(() -> javafx.application.Platform.runLater(() -> treeTableView.refresh()));
+        ExchangeStateStore.setChangeListener(() ->
+                javafx.application.Platform.runLater(this::refreshTreeSafely));
 
         jcifs.Config.setProperty("jcifs.smb.client.attrExpirationPeriod", "0");
 
@@ -207,9 +210,14 @@ public class MainController {
                             ? null : getTreeTableRow().getItem();
                     if (server == null || server.isCentral()) return;
                     ExchangeStateStore.clear(server);
-                    treeTableView.refresh();
+                    refreshTreeSafely();
                 });
                 clearMenu.getItems().add(clearItem);
+                clearMenu.setOnShowing(e -> treeContextMenuOpen = true);
+                clearMenu.setOnHidden(e -> {
+                    treeContextMenuOpen = false;
+                    refreshTreeSafely();
+                });
                 setContextMenu(clearMenu);
             }
 
@@ -318,7 +326,7 @@ public class MainController {
                 ServerInfo s = row.getItem();
                 if (s == null || s.isCentral() || autoExchange == null) return;
                 autoExchange.setEnabled(s, autoExchangeItem.isSelected());
-                treeTableView.refresh();
+                refreshTreeSafely();
             });
 
             // Безопасная остановка автообмена сразу для всех ПБ
@@ -326,7 +334,7 @@ public class MainController {
             stopAutoExchangeItem.setOnAction(e -> {
                 if (autoExchange == null) return;
                 autoExchange.disableAll();
-                treeTableView.refresh();
+                refreshTreeSafely();
             });
 
             // Снятие блокировки после зависания 1С (только вручную)
@@ -335,7 +343,7 @@ public class MainController {
                 ServerInfo s = row.getItem();
                 if (s == null || s.isCentral()) return;
                 BlockedServers.unblock(s);
-                treeTableView.refresh();
+                refreshTreeSafely();
             });
 
             MenuItem editItem = new MenuItem("Редактировать");
@@ -357,6 +365,7 @@ public class MainController {
             // Перед показом меню освежаем галочку и видимость пунктов:
             // состояние могло измениться из другой строки или планировщиком.
             menu.setOnShowing(e -> {
+                treeContextMenuOpen = true;
                 ServerInfo current = row.getItem();
                 boolean periphery = current != null && !current.isCentral();
                 autoExchangeItem.setVisible(periphery);
@@ -365,6 +374,10 @@ public class MainController {
                 stopAutoExchangeItem.setVisible(current != null && current.isCentral()
                         && autoExchange != null && autoExchange.hasEnabled());
                 unblockItem.setVisible(periphery && BlockedServers.isBlocked(current));
+            });
+            menu.setOnHidden(e -> {
+                treeContextMenuOpen = false;
+                refreshTreeSafely();
             });
 
             // Строки переиспользуются, поэтому подпись пункта обмена
@@ -415,12 +428,19 @@ public class MainController {
         try {
             servers.addAll(ServerStorage.load());
             autoExchange = new AutoExchangeManager(
-                    () -> javafx.application.Platform.runLater(treeTableView::refresh));
+                    () -> javafx.application.Platform.runLater(this::refreshTreeSafely));
             autoExchange.updateServers(servers);
             rebuildTree();
             autoExchange.start();
         } catch (IOException e) {
             showWarning("Не удалось загрузить список серверов:\n" + e.getMessage());
+        }
+    }
+
+    /** Перерисовывает дерево, но не трогает строки, пока открыто контекстное меню. */
+    private void refreshTreeSafely() {
+        if (!treeContextMenuOpen) {
+            treeTableView.refresh();
         }
     }
 
