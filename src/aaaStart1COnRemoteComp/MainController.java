@@ -237,15 +237,26 @@ public class MainController {
         treeTableView.setRowFactory(tv -> {
             TreeTableRow<ServerInfo> row = new TreeTableRow<>();
 
-            // Пункт обмена с сервером
-            MenuItem exchangeItem = new MenuItem();
-            exchangeItem.setOnAction(e -> {
+            // Два отдельных пункта: выгрузка и загрузка
+            MenuItem unloadItem = new MenuItem();
+            unloadItem.setOnAction(e -> {
                 ServerInfo s = row.getItem();
                 if (s == null) return;
                 if (s.isCentral()) {
                     onUnloadData(s);
                 } else {
                     onUnloadPeriphery(s);
+                }
+            });
+
+            MenuItem loadItem = new MenuItem();
+            loadItem.setOnAction(e -> {
+                ServerInfo s = row.getItem();
+                if (s == null) return;
+                if (s.isCentral()) {
+                    onLoadToPeriphery(s);
+                } else {
+                    onLoadToCenter(s);
                 }
             });
             
@@ -287,7 +298,7 @@ public class MainController {
                 if (s != null) onPingServer(s);
             });
 
-            ContextMenu menu = new ContextMenu(exchangeItem, autoExchangeItem,
+            ContextMenu menu = new ContextMenu(unloadItem, loadItem, autoExchangeItem,
                     stopAutoExchangeItem, unblockItem, new SeparatorMenuItem(), pingItem, editItem);
             row.setContextMenu(menu);
 
@@ -310,9 +321,8 @@ public class MainController {
                 if (s == null) {
                     row.setContextMenu(null);
                 } else {
-                    exchangeItem.setText(s.isCentral()
-                            ? "Выгрузить из центра - Загрузить в периферию"
-                            : "Выгрузить из периферии - Загрузить в центр");
+                    unloadItem.setText(s.isCentral() ? "Выгрузить из центра" : "Выгрузить из периферии");
+                    loadItem.setText(s.isCentral() ? "Загрузить в периферию" : "Загрузить в центр");
 
                     // "Автообмен" — только для периферии, с текущим состоянием галочки
                     autoExchangeItem.setVisible(!s.isCentral());
@@ -774,7 +784,7 @@ public class MainController {
                 // Обнуляем реестр этапов: сводка будет только по этой операции
                 StageTimer.resetRegistry();
 
-                ExchangeService.ExchangeResult result = ExchangeService.unloadFromCentral(centralServer, selected);
+                ExchangeService.ExchangeResult result = ExchangeService.unloadFromCentralOnly(centralServer, selected);
                 if (!result.isSuccess()) {
                     // Убрали showWarning, просто дублируем ошибку в лог (если она не была залогирована)
                     //AppLogger.error("Процесс завершен с ошибкой: " + result.getMessage());
@@ -797,6 +807,81 @@ public class MainController {
         thread.start();
 
         AppLogger.info("Процесс выгрузки запущен в фоновом режиме.");
+    }
+
+    /** Загрузка ранее выгруженных файлов ЦБ в выбранные ПБ. */
+    private void onLoadToPeriphery(ServerInfo centralServer) {
+        List<ServerInfo> children = findChildren(centralServer);
+        if (children.isEmpty()) {
+            showWarning("У сервера \"" + centralServer.getName() + "\" нет подчинённых баз.");
+            return;
+        }
+
+        SelectChildServersWindow window = new SelectChildServersWindow(getStage(),
+                "Загрузка в периферию: " + centralServer.getName(), children);
+        window.showAndWait();
+        if (!window.isOkClicked()) return;
+        List<ServerInfo> selected = window.getSelectedServers();
+        if (selected.isEmpty()) return;
+
+        Task<Void> loadTask = new Task<>() {
+            @Override
+            protected Void call() {
+                ExchangeService.ExchangeResult result =
+                        ExchangeService.loadToPeripherals(centralServer, selected);
+                if (!result.isSuccess()) {
+                    AppLogger.error("Загрузка в периферию: " + result.getMessage());
+                }
+                return null;
+            }
+        };
+        loadTask.setOnFailed(e -> {
+            Throwable ex = loadTask.getException();
+            AppLogger.error("Критическая ошибка в фоновом потоке: " + ex.getMessage());
+            javafx.application.Platform.runLater(() -> showWarning(
+                    "Произошла ошибка при загрузке в периферию. Подробности в логе."));
+        });
+        Thread thread = new Thread(loadTask);
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    /** Загрузка ранее выгруженного файла ПБ в центральную базу. */
+    private void onLoadToCenter(ServerInfo peripheralServer) {
+        ServerInfo centralServer = null;
+        for (ServerInfo s : servers) {
+            if (s.getName() != null && s.getName().equals(peripheralServer.getParentName())) {
+                centralServer = s;
+                break;
+            }
+        }
+        if (centralServer == null) {
+            showWarning("Не найдена центральная база для " + peripheralServer.getName());
+            return;
+        }
+        final ServerInfo finalCentral = centralServer;
+
+        Task<Void> loadTask = new Task<>() {
+            @Override
+            protected Void call() {
+                ExchangeService.ExchangeResult result =
+                        ExchangeService.loadToCenterOnly(finalCentral, peripheralServer);
+                if (!result.isSuccess()) {
+                    AppLogger.error("Загрузка в центр из " + peripheralServer.getName()
+                            + ": " + result.getMessage());
+                }
+                return null;
+            }
+        };
+        loadTask.setOnFailed(e -> {
+            Throwable ex = loadTask.getException();
+            AppLogger.error("Критическая ошибка в фоновом потоке: " + ex.getMessage());
+            javafx.application.Platform.runLater(() -> showWarning(
+                    "Произошла ошибка при загрузке в центр. Подробности в логе."));
+        });
+        Thread thread = new Thread(loadTask);
+        thread.setDaemon(true);
+        thread.start();
     }
 
     private void onUnloadPeriphery(ServerInfo peripheralServer) {
@@ -823,13 +908,13 @@ public class MainController {
                 StageTimer.resetRegistry();
 
                 // Вызываем метод для выгрузки ИЗ ПЕРИФЕРИИ, передавая центральную базу
-                ExchangeService.ExchangeResult result = ExchangeService.unloadFromPeriphery(peripheralServer, finalCentral);
+                ExchangeService.ExchangeResult result = ExchangeService.unloadFromPeripheryOnly(peripheralServer, finalCentral);
                 if (!result.isSuccess()) {
                     AppLogger.error("Процесс завершен с ошибкой: " + result.getMessage());
                 }
 
                 // Итоговая строка по операции
-                StageTimer.reportAll("Выгрузка из периферии и загрузка в центр "
+                StageTimer.reportAll("Выгрузка из периферии "
                         + peripheralServer.getName(), result.isSuccess());
                 return null;
             }

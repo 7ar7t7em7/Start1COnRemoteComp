@@ -65,7 +65,7 @@ public class ExchangeService {
             return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
         }
         try {
-            ExchangeResult step1 = unloadFromCentralLocked(centralServer, List.of(peripheralServer));
+            ExchangeResult step1 = unloadFromCentralLocked(centralServer, List.of(peripheralServer), true);
             if (!step1.isSuccess()) {
                 return step1;
             }
@@ -75,7 +75,7 @@ public class ExchangeService {
                 Thread.currentThread().interrupt();
                 return new ExchangeResult(false, "Полный обмен прерван.");
             }
-            return unloadFromPeripheryLocked(peripheralServer, centralServer);
+            return unloadFromPeripheryLocked(peripheralServer, centralServer, true);
         } finally {
             BUSY.set(false);
         }
@@ -91,13 +91,27 @@ public class ExchangeService {
             return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
         }
         try {
-            return unloadFromCentralLocked(centralServer, targets);
+            return unloadFromCentralLocked(centralServer, targets, true);
         } finally {
             BUSY.set(false);
         }
     }
 
-    private static ExchangeResult unloadFromCentralLocked(ServerInfo centralServer, List<ServerInfo> targets) {
+    /** Только выгрузка из центра и раскладка файлов по ПБ, без загрузки в ПБ. */
+    public static ExchangeResult unloadFromCentralOnly(ServerInfo centralServer, List<ServerInfo> targets) {
+        if (!BUSY.compareAndSet(false, true)) {
+            AppLogger.warn("Обмен не запущен: уже выполняется другой обмен (ручной или авто).");
+            return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
+        }
+        try {
+            return unloadFromCentralLocked(centralServer, targets, false);
+        } finally {
+            BUSY.set(false);
+        }
+    }
+
+    private static ExchangeResult unloadFromCentralLocked(ServerInfo centralServer, List<ServerInfo> targets,
+            boolean loadToPeripherals) {
         String mainOpId = "UC-" + (System.currentTimeMillis() % 100000);
         AppLogger.pushOperationId(mainOpId);
         AppLogger.setContextDbSign(centralServer.getDbSign() != null ? centralServer.getDbSign().trim() : "");
@@ -279,13 +293,23 @@ public class ExchangeService {
             }
 
             long stage1Size = exchangeFilesSize(centralServer, targets, "0.zip");
-            AppLogger.result(st.resultText("Выгрузка из центра для " + targetLabel, true, stage1Size));
-            stageLogged = true;
-
-            // Копируем файлы на периферию
-            boolean allSuccess = copyAndLoadToPeripherals(centralServer, targets, mainOpId);
+            boolean allSuccess;
+            if (loadToPeripherals) {
+                // Полный обмен: этап 1 — только выгрузка; загрузка в ПБ будет этапом 2.
+                AppLogger.result(st.resultText("Выгрузка из центра для " + targetLabel, true, stage1Size));
+                stageLogged = true;
+                allSuccess = copyAndLoadToPeripherals(centralServer, targets, mainOpId, true);
+            } else {
+                // Только выгрузка: результат — после раскладки файлов (или в Temp).
+                allSuccess = copyAndLoadToPeripherals(centralServer, targets, mainOpId, false);
+                AppLogger.result(st.resultText("Выгрузка из центра для " + targetLabel,
+                        allSuccess, stage1Size));
+                stageLogged = true;
+            }
             if (allSuccess) {
-                return new ExchangeResult(true, "УСПЕШНОЕ ЗАВЕРШЕНИЕ ПРОЦЕССА ВЫГРУЗКИ ИЗ ЦЕНТРА И ЗАГРУЗКИ В ПЕРИФЕРИЮ");
+                return new ExchangeResult(true, loadToPeripherals
+                        ? "УСПЕШНОЕ ЗАВЕРШЕНИЕ ПРОЦЕССА ВЫГРУЗКИ ИЗ ЦЕНТРА И ЗАГРУЗКИ В ПЕРИФЕРИЮ"
+                        : "ВЫГРУЗКА ИЗ ЦЕНТРА ЗАВЕРШЕНА");
             } else {
                 return new ExchangeResult(false, "ПРОЦЕСС ЗАВЕРШЕН С ОШИБКАМИ (не все базы удалось загрузить)");
             }
@@ -315,13 +339,134 @@ public class ExchangeService {
             return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
         }
         try {
-            return unloadFromPeripheryLocked(peripheralServer, centralServer);
+            return unloadFromPeripheryLocked(peripheralServer, centralServer, true);
         } finally {
             BUSY.set(false);
         }
     }
 
-    private static ExchangeResult unloadFromPeripheryLocked(ServerInfo peripheralServer, ServerInfo centralServer) {
+    /** Только выгрузка из ПБ и раскладка файла в PC ЦБ (или Temp), без загрузки в ЦБ. */
+    public static ExchangeResult unloadFromPeripheryOnly(ServerInfo peripheralServer, ServerInfo centralServer) {
+        if (!BUSY.compareAndSet(false, true)) {
+            AppLogger.warn("Обмен не запущен: уже выполняется другой обмен (ручной или авто).");
+            return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
+        }
+        try {
+            return unloadFromPeripheryLocked(peripheralServer, centralServer, false);
+        } finally {
+            BUSY.set(false);
+        }
+    }
+
+    /** Загружает в ЦБ ранее выгруженный файл ПБ (из PC ЦБ или Temp). */
+    public static ExchangeResult loadToCenterOnly(ServerInfo centralServer, ServerInfo peripheralServer) {
+        if (!BUSY.compareAndSet(false, true)) {
+            AppLogger.warn("Обмен не запущен: уже выполняется другой обмен (ручной или авто).");
+            return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
+        }
+        try {
+            StageTimer.resetRegistry();
+            String fileName = peripheralServer.getDbSign().trim() + "1.zip";
+            long size = ensureFileInFolder(centralServer, "PC", fileName);
+            if (size <= 0) {
+                return new ExchangeResult(false, "Файл " + fileName
+                        + " не найден ни в PC центральной базы, ни в папке Temp.");
+            }
+            String opId = "LC-" + (System.currentTimeMillis() % 100000);
+            ExchangeResult result = loadToCenter(centralServer, peripheralServer, opId, size);
+            StageTimer.reportAll("Загрузка в центр из " + peripheralServer.getName(), result.isSuccess());
+            return result;
+        } finally {
+            BUSY.set(false);
+        }
+    }
+
+    /** Загружает в ПБ ранее выгруженный файл ЦБ (из CP ПБ или Temp). */
+    public static ExchangeResult loadToPeripheryOnly(ServerInfo peripheralServer, ServerInfo centralServer) {
+        if (!BUSY.compareAndSet(false, true)) {
+            AppLogger.warn("Обмен не запущен: уже выполняется другой обмен (ручной или авто).");
+            return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
+        }
+        try {
+            StageTimer.resetRegistry();
+            String fileName = peripheralServer.getDbSign().trim() + "0.zip";
+            long size = ensureFileInFolder(peripheralServer, "CP", fileName);
+            if (size <= 0) {
+                return new ExchangeResult(false, "Файл " + fileName
+                        + " не найден ни в CP периферийной базы, ни в папке Temp.");
+            }
+            String opId = "LP-" + (System.currentTimeMillis() % 100000);
+            ExchangeResult result = loadToPeriphery(peripheralServer, centralServer, opId, size);
+            StageTimer.reportAll("Загрузка в " + peripheralServer.getName(), result.isSuccess());
+            return result;
+        } finally {
+            BUSY.set(false);
+        }
+    }
+
+    /** Загружает в выбранные ПБ ранее выгруженные файлы ЦБ. */
+    public static ExchangeResult loadToPeripherals(ServerInfo centralServer, List<ServerInfo> targets) {
+        if (!BUSY.compareAndSet(false, true)) {
+            AppLogger.warn("Обмен не запущен: уже выполняется другой обмен (ручной или авто).");
+            return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
+        }
+        try {
+            StageTimer.resetRegistry();
+            boolean allSuccess = true;
+            for (ServerInfo target : targets) {
+                String fileName = target.getDbSign().trim() + "0.zip";
+                long size = ensureFileInFolder(target, "CP", fileName);
+                if (size <= 0) {
+                    AppLogger.error("Загрузка в " + target.getName() + ": файл " + fileName
+                            + " не найден ни в CP, ни в Temp.");
+                    allSuccess = false;
+                    continue;
+                }
+                String opId = "LP-" + (System.currentTimeMillis() % 100000);
+                ExchangeResult result = loadToPeriphery(target, centralServer, opId, size);
+                if (!result.isSuccess()) allSuccess = false;
+            }
+            StageTimer.reportAll("Загрузка в периферию", allSuccess);
+            return new ExchangeResult(allSuccess, allSuccess
+                    ? "Загрузка в периферию завершена"
+                    : "Не все ПБ удалось загрузить");
+        } finally {
+            BUSY.set(false);
+        }
+    }
+
+    /** Проверяет файл в каталоге сервера; если его нет — копирует из локального Temp. */
+    private static long ensureFileInFolder(ServerInfo host, String folder, String fileName) {
+        try {
+            SmbFileTransfer transfer = new SmbFileTransfer(host.getIp(),
+                    host.getSmbUser(), host.getSmbPassword());
+            String path = buildServerSmbPath(host, folder);
+            if (transfer.exists(path, fileName)) {
+                return transfer.getSize(path, fileName);
+            }
+            File local = AppPaths.temp().resolve(fileName).toFile();
+            if (!local.isFile()) {
+                AppLogger.error("Файл " + fileName + " не найден ни в " + path + ", ни в "
+                        + AppPaths.temp());
+                return 0;
+            }
+            AppLogger.warn("Файл " + fileName + " найден в " + AppPaths.temp()
+                    + "; копируем в " + path);
+            transfer.upload(local.getAbsolutePath(), path, fileName);
+            if (!transfer.exists(path, fileName)) {
+                AppLogger.error("После копирования файл " + fileName + " не появился в " + path);
+                return 0;
+            }
+            return transfer.getSize(path, fileName);
+        } catch (Exception e) {
+            AppLogger.error("Не удалось подготовить файл " + fileName + " в " + folder
+                    + " на " + host.getName() + ": " + e.getMessage());
+            return 0;
+        }
+    }
+
+    private static ExchangeResult unloadFromPeripheryLocked(ServerInfo peripheralServer,
+            ServerInfo centralServer, boolean loadToCenter) {
         String mainOpId = "UP-" + (System.currentTimeMillis() % 100000);
         AppLogger.pushOperationId(mainOpId);
         AppLogger.setContextDbSign(peripheralServer.getDbSign() != null ? peripheralServer.getDbSign().trim() : "");
@@ -487,7 +632,11 @@ public class ExchangeService {
 
             // Только если выгрузка прошла успешно, копируем файл
             String fileName = peripheralServer.getDbSign().trim() + "1.zip";
-            long copiedBytes = copyExchangeFile(peripheralServer, centralServer, fileName, "PC");
+            String fallbackMessage = "Каталог PC центральной базы недоступен. Файл "
+                    + fileName + " скопирован в папку " + AppPaths.temp();
+            CopyResult copy = copyExchangeFileWithFallback(peripheralServer, centralServer,
+                    fileName, "PC", fallbackMessage);
+            long copiedBytes = copy.bytes;
             st.mark("файл скопирован");
 
             boolean allSuccess = (copiedBytes > 0);
@@ -497,21 +646,39 @@ public class ExchangeService {
                 ExchangeStateStore.finish(peripheralServer, ExchangeStatus.SUCCESS,
                         "Выгрузка из периферийной базы завершена, файл передан в ЦБ", 0, mainOpId);
 
-                AppLogger.result(st.resultText(stageLabel, true, copiedBytes));
-                stageLogged = true;
+                if (loadToCenter) {
+                    if (!copy.onTarget) {
+                        AppLogger.error("Файл " + fileName + " остался в " + AppPaths.temp()
+                                + "; загрузка в ЦБ невозможна.");
+                        ExchangeStateStore.finish(peripheralServer, ExchangeStatus.FAILED,
+                                "Файл обмена не попал в PC центральной базы", 0, mainOpId);
+                        allSuccess = false;
+                    } else {
+                        AppLogger.result(st.resultText(stageLabel, true, copiedBytes));
+                        stageLogged = true;
 
-                ExchangeStateStore.begin(peripheralServer, ExchangeStage.LOAD_TO_CENTER, mainOpId);
-                ExchangeResult loadResult = loadToCenter(centralServer, peripheralServer, mainOpId, copiedBytes);
-                ExchangeStateStore.finish(peripheralServer, loadResult.isSuccess() ? ExchangeStatus.SUCCESS : ExchangeStatus.FAILED,
-                        loadResult.getMessage(), 0, mainOpId);
-                allSuccess = loadResult.isSuccess();
+                        ExchangeStateStore.begin(peripheralServer, ExchangeStage.LOAD_TO_CENTER, mainOpId);
+                        ExchangeResult loadResult = loadToCenter(centralServer, peripheralServer, mainOpId, copiedBytes);
+                        ExchangeStateStore.finish(peripheralServer, loadResult.isSuccess() ? ExchangeStatus.SUCCESS : ExchangeStatus.FAILED,
+                                loadResult.getMessage(), 0, mainOpId);
+                        allSuccess = loadResult.isSuccess();
+                    }
+                } else {
+                    // Только выгрузка: файл лёг в PC ЦБ или в Temp — операция выполнена.
+                    AppLogger.result(st.resultText(stageLabel, true, copiedBytes));
+                    stageLogged = true;
+                    allSuccess = true;
+                }
             } else {
                 ExchangeStateStore.finish(peripheralServer, ExchangeStatus.FAILED,
                         "Не удалось скопировать файл обмена в центральную базу", 0, mainOpId);
+                allSuccess = false;
             }
 
             if (allSuccess) {
-                return new ExchangeResult(true, "УСПЕШНОЕ ЗАВЕРШЕНИЕ ПРОЦЕССА ВЫГРУЗКИ ИЗ ПЕРИФЕРИИ И ЗАГРУЗКИ В ЦЕНТР");
+                return new ExchangeResult(true, loadToCenter
+                        ? "УСПЕШНОЕ ЗАВЕРШЕНИЕ ПРОЦЕССА ВЫГРУЗКИ ИЗ ПЕРИФЕРИИ И ЗАГРУЗКИ В ЦЕНТР"
+                        : "ВЫГРУЗКА ИЗ ПЕРИФЕРИИ ЗАВЕРШЕНА");
             } else {
                 return new ExchangeResult(false, "ПРОЦЕСС ЗАВЕРШЕН С ОШИБКАМИ (не удалось загрузить в центр)");
             }
@@ -675,8 +842,10 @@ public class ExchangeService {
         }
     }
 
-    private static boolean copyAndLoadToPeripherals(ServerInfo centralServer, List<ServerInfo> targets, String operationId) {
-        AppLogger.info("Начинаем копирование и загрузку на периферийные серверы...");
+    private static boolean copyAndLoadToPeripherals(ServerInfo centralServer, List<ServerInfo> targets,
+            String operationId, boolean load) {
+        AppLogger.info("Начинаем копирование" + (load ? " и загрузку" : "")
+                + " на периферийные серверы...");
         try {
             Thread.sleep(3000);
         } catch (InterruptedException e) {
@@ -703,9 +872,13 @@ public class ExchangeService {
         }
 
         for (ServerInfo peripheral : targets) {
-            ExchangeStateStore.begin(peripheral, ExchangeStage.LOAD_TO_PERIPHERY, operationId);
+            if (load) {
+                ExchangeStateStore.begin(peripheral, ExchangeStage.LOAD_TO_PERIPHERY, operationId);
+            }
             if (isBlank(peripheral.getIp()) || isBlank(peripheral.getSmbUser())) {
-                ExchangeStateStore.finish(peripheral, ExchangeStatus.FAILED, "Не заполнены данные для SMB", 0, operationId);
+                if (load) {
+                    ExchangeStateStore.finish(peripheral, ExchangeStatus.FAILED, "Не заполнены данные для SMB", 0, operationId);
+                }
                 AppLogger.warn("Пропуск " + peripheral.getName() + ": не заполнены данные для SMB.");
                 allSuccess = false;
                 continue;
@@ -714,7 +887,9 @@ public class ExchangeService {
             // Если конкретная периферия недоступна, пропускаем только её;
             // остальные выбранные базы продолжаем обрабатывать.
             if (!checkServerAvailabilityFast(peripheral, "копирование файла и загрузка в периферийную базу")) {
-                ExchangeStateStore.finish(peripheral, ExchangeStatus.FAILED, "Периферийный компьютер недоступен по Ping", 0, operationId);
+                if (load) {
+                    ExchangeStateStore.finish(peripheral, ExchangeStatus.FAILED, "Периферийный компьютер недоступен по Ping", 0, operationId);
+                }
                 allSuccess = false;
                 continue;
             }
@@ -749,7 +924,9 @@ public class ExchangeService {
 
             if (!fileFound) {
                 AppLogger.error("Файл " + zipFileName + " так и не появился на центральном сервере.");
-                ExchangeStateStore.finish(peripheral, ExchangeStatus.FAILED, "Файл обмена не появился на центральном сервере", 0, operationId);
+                if (load) {
+                    ExchangeStateStore.finish(peripheral, ExchangeStatus.FAILED, "Файл обмена не появился на центральном сервере", 0, operationId);
+                }
                 allSuccess = false;
                 continue;
             }
@@ -757,21 +934,38 @@ public class ExchangeService {
             // Повторная проверка непосредственно перед передачей файла.
             if (!checkServerAvailabilityFast(centralServer, "чтение файла " + zipFileName)
                     || !checkServerAvailabilityFast(peripheral, "приём файла " + zipFileName)) {
-                ExchangeStateStore.finish(peripheral, ExchangeStatus.FAILED, "Один из компьютеров недоступен по Ping при копировании файла", 0, operationId);
+                if (load) {
+                    ExchangeStateStore.finish(peripheral, ExchangeStatus.FAILED, "Один из компьютеров недоступен по Ping при копировании файла", 0, operationId);
+                }
                 allSuccess = false;
                 continue;
             }
 
-            long copiedBytes = copyExchangeFile(centralServer, peripheral, zipFileName, "CP");
-            if (copiedBytes > 0) {
+            String fallbackMessage = "Каталог CP периферийной базы недоступен. Файл "
+                    + zipFileName + " скопирован в папку " + AppPaths.temp();
+            CopyResult copy = copyExchangeFileWithFallback(centralServer, peripheral,
+                    zipFileName, "CP", fallbackMessage);
+            if (copy.bytes > 0) {
                 filesCopiedCount++;
-                totalCopiedBytes += copiedBytes;
-                ExchangeResult loadResult = loadToPeriphery(peripheral, centralServer, operationId, copiedBytes);
-                ExchangeStateStore.finish(peripheral, loadResult.isSuccess() ? ExchangeStatus.SUCCESS : ExchangeStatus.FAILED,
-                        loadResult.getMessage(), 0, operationId);
-                if (!loadResult.isSuccess()) allSuccess = false;
+                totalCopiedBytes += copy.bytes;
+                if (load) {
+                    if (!copy.onTarget) {
+                        AppLogger.error("Файл " + zipFileName + " остался в "
+                                + AppPaths.temp() + "; загрузка в ПБ невозможна.");
+                        ExchangeStateStore.finish(peripheral, ExchangeStatus.FAILED,
+                                "Файл обмена не попал в CP периферийной базы", 0, operationId);
+                        allSuccess = false;
+                        continue;
+                    }
+                    ExchangeResult loadResult = loadToPeriphery(peripheral, centralServer, operationId, copy.bytes);
+                    ExchangeStateStore.finish(peripheral, loadResult.isSuccess() ? ExchangeStatus.SUCCESS : ExchangeStatus.FAILED,
+                            loadResult.getMessage(), 0, operationId);
+                    if (!loadResult.isSuccess()) allSuccess = false;
+                }
             } else {
-                ExchangeStateStore.finish(peripheral, ExchangeStatus.FAILED, "Не удалось скопировать файл обмена на периферию", 0, operationId);
+                if (load) {
+                    ExchangeStateStore.finish(peripheral, ExchangeStatus.FAILED, "Не удалось скопировать файл обмена на периферию", 0, operationId);
+                }
                 allSuccess = false;
             }
         }
@@ -1020,8 +1214,24 @@ public class ExchangeService {
         return total;
     }
 
-    private static long copyExchangeFile(ServerInfo sourceServer, ServerInfo targetServer,
-            String fileName, String folderName) {
+    /** Результат копирования: размер и признак, что файл лёг именно на целевой сервер. */
+    private static final class CopyResult {
+        final long bytes;
+        final boolean onTarget;
+
+        CopyResult(long bytes, boolean onTarget) {
+            this.bytes = bytes;
+            this.onTarget = onTarget;
+        }
+    }
+
+    /**
+     * Копирует файл через локальный Temp. Если целевой каталог недоступен и задан
+     * {@code fallbackMessage}, файл остаётся в {@link AppPaths#temp()} и пишется
+     * предупреждение; результат помечается как {@code onTarget = false}.
+     */
+    private static CopyResult copyExchangeFileWithFallback(ServerInfo sourceServer, ServerInfo targetServer,
+            String fileName, String folderName, String fallbackMessage) {
         // Для источника и назначения используем полный сетевой путь из настроек сервера.
         // Это важно, когда имя SMB-ресурса отличается от имени каталога базы.
         String sourcePath = null;
@@ -1030,10 +1240,12 @@ public class ExchangeService {
         File tempDir = AppPaths.temp().toFile();
         if (!tempDir.exists() && !tempDir.mkdirs()) {
             AppLogger.error("Этап 1/5: не удалось создать временную папку: " + tempDir.getAbsolutePath());
-            return 0;
+            return new CopyResult(0, false);
         }
         String localTempFilePath = tempDir.getAbsolutePath() + File.separator + fileName;
         String stage = "подготовка путей";
+        long sizeInBytes = 0;
+        boolean keepTemp = false;
 
         try {
             sourcePath = buildServerSmbPath(sourceServer, folderName);
@@ -1052,7 +1264,7 @@ public class ExchangeService {
             AppLogger.info("Этап 1/5: проверяем наличие " + fileName + " на " + sourceServer.getName() + "...");
             if (!sourceTransfer.exists(sourcePath, fileName)) {
                 AppLogger.error("Этап 1/5: файл " + fileName + " не найден: " + sourcePath);
-                return 0;
+                return new CopyResult(0, false);
             }
             long sourceSize = sourceTransfer.getSize(sourcePath, fileName);
             AppLogger.info("Этап 1/5: файл найден на исходном сервере. Размер: " + sourceSize + " байт.");
@@ -1068,7 +1280,7 @@ public class ExchangeService {
             if (!localFile.isFile()) {
                 throw new IllegalStateException("После скачивания локальный файл не найден: " + localTempFilePath);
             }
-            long sizeInBytes = localFile.length();
+            sizeInBytes = localFile.length();
             AppLogger.info("Этап 3/5: файл сохранён локально. Размер: " + sizeInBytes
                     + " байт (на источнике: " + sourceSize + " байт).");
             if (sizeInBytes != sourceSize) {
@@ -1098,19 +1310,26 @@ public class ExchangeService {
                         + targetSize + " против " + sizeInBytes + " байт.");
             }
             AppLogger.info("Этап 5/5: файл подтверждён на целевом сервере. Размер: " + targetSize + " байт.");
-            return sizeInBytes;
+            return new CopyResult(sizeInBytes, true);
 
         } catch (Exception e) {
+            if (fallbackMessage != null && sizeInBytes > 0) {
+                keepTemp = true;
+                AppLogger.warn(fallbackMessage);
+                return new CopyResult(sizeInBytes, false);
+            }
             AppLogger.error("Ошибка копирования " + fileName + " на этапе «" + stage + "»; "
                     + "источник: " + (sourcePath == null ? "<не сформирован>" : sourcePath + fileName)
                     + "; локальный файл: " + localTempFilePath
                     + "; назначение: " + (targetPath == null ? safeServerPath(targetServer, folderName) + fileName : targetPath + fileName)
                     + ". Причина: " + e.getMessage());
-            return 0;
+            return new CopyResult(0, false);
         } finally {
-            File tempFile = new File(localTempFilePath);
-            if (tempFile.exists() && !tempFile.delete()) {
-                AppLogger.warn("Не удалось удалить временный файл: " + localTempFilePath);
+            if (!keepTemp) {
+                File tempFile = new File(localTempFilePath);
+                if (tempFile.exists() && !tempFile.delete()) {
+                    AppLogger.warn("Не удалось удалить временный файл: " + localTempFilePath);
+                }
             }
         }
     }
