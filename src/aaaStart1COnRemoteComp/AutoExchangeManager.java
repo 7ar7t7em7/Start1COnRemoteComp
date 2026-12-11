@@ -86,14 +86,19 @@ public class AutoExchangeManager {
         long now = System.currentTimeMillis();
         Long retry = retryAt.get(server.getId());
         if (retry != null) {
-            return Math.max(0, (retry - now) / 1000);
+            return secondsUntil(retry, now);
         }
         Long last = lastSuccessAt.get(server.getId());
         if (last == null) {
             return 0;
         }
         long due = last + intervalMs(server);
-        return Math.max(0, (due - now) / 1000);
+        return secondsUntil(due, now);
+    }
+
+    /** Секунды до срока с округлением вверх: 4,9 с → 5 с, а не 4 с. */
+    private static long secondsUntil(long due, long now) {
+        return due <= now ? 0 : (due - now + 999) / 1000;
     }
 
     /** Включает или выключает автообмен для одной ПБ. */
