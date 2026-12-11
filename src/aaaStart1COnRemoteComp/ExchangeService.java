@@ -19,9 +19,13 @@ public class ExchangeService {
      * не больше 15 раз. Дальше — уведомление и блокировка автообмена ПБ.
      */
     private static final int LOCK_RETRY_LIMIT = 15;
-    /** Сколько раз ждать освобождения конфигуратора базы (его держит старый автообмен). */
-    private static final int BUSY_WAIT_LIMIT = 15;
-    /** Пауза перед повтором этапа. */
+    /**
+     * Ожидание освобождения конфигуратора базы (его может держать старый
+     * автообмен): раз в 20 секунд, не больше 50 раз.
+     */
+    private static final int BUSY_WAIT_LIMIT = 50;
+    private static final long BUSY_RETRY_DELAY_MS = 20_000L;
+    /** Пауза перед повтором этапа при блокировке объекта. */
     private static final long RETRY_DELAY_MS = 60_000L;
     private static final int COPY_POLL_SECONDS = 15;
     private static final int COPY_POLL_INTERVAL_MS = 1000;
@@ -274,7 +278,8 @@ public class ExchangeService {
                 ExchangeStateStore.finish(target, ExchangeStatus.SUCCESS, "Выгрузка из центральной базы завершена", 0, mainOpId);
             }
 
-            AppLogger.result(st.resultText("Выгрузка из центра для " + targetLabel, true));
+            long stage1Size = exchangeFilesSize(centralServer, targets, "0.zip");
+            AppLogger.result(st.resultText("Выгрузка из центра для " + targetLabel, true, stage1Size));
             stageLogged = true;
 
             // Копируем файлы на периферию
@@ -492,11 +497,11 @@ public class ExchangeService {
                 ExchangeStateStore.finish(peripheralServer, ExchangeStatus.SUCCESS,
                         "Выгрузка из периферийной базы завершена, файл передан в ЦБ", 0, mainOpId);
 
-                AppLogger.result(st.resultText(stageLabel, true));
+                AppLogger.result(st.resultText(stageLabel, true, copiedBytes));
                 stageLogged = true;
 
                 ExchangeStateStore.begin(peripheralServer, ExchangeStage.LOAD_TO_CENTER, mainOpId);
-                ExchangeResult loadResult = loadToCenter(centralServer, peripheralServer, mainOpId);
+                ExchangeResult loadResult = loadToCenter(centralServer, peripheralServer, mainOpId, copiedBytes);
                 ExchangeStateStore.finish(peripheralServer, loadResult.isSuccess() ? ExchangeStatus.SUCCESS : ExchangeStatus.FAILED,
                         loadResult.getMessage(), 0, mainOpId);
                 allSuccess = loadResult.isSuccess();
@@ -528,7 +533,8 @@ public class ExchangeService {
     //  ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ
     // ============================================================
 
-    private static ExchangeResult loadToCenter(ServerInfo centralServer, ServerInfo peripheralServer, String operationId) {
+    private static ExchangeResult loadToCenter(ServerInfo centralServer, ServerInfo peripheralServer,
+            String operationId, long fileSizeBytes) {
         String subOpId = "DC-" + (System.currentTimeMillis() % 1000);
         AppLogger.pushOperationId(subOpId);
 
@@ -663,7 +669,7 @@ public class ExchangeService {
             AppLogger.error("Ошибка при загрузке в центр: " + e.getMessage());
             return new ExchangeResult(false, "Ошибка: " + e.getMessage());
         } finally {
-            AppLogger.result(st.resultText(stageLabel, stageSuccess));
+            AppLogger.result(st.resultText(stageLabel, stageSuccess, fileSizeBytes));
             AppLogger.popOperationId();
             AppLogger.setContextDbSign(previousContext);
         }
@@ -760,7 +766,7 @@ public class ExchangeService {
             if (copiedBytes > 0) {
                 filesCopiedCount++;
                 totalCopiedBytes += copiedBytes;
-                ExchangeResult loadResult = loadToPeriphery(peripheral, centralServer, operationId);
+                ExchangeResult loadResult = loadToPeriphery(peripheral, centralServer, operationId, copiedBytes);
                 ExchangeStateStore.finish(peripheral, loadResult.isSuccess() ? ExchangeStatus.SUCCESS : ExchangeStatus.FAILED,
                         loadResult.getMessage(), 0, operationId);
                 if (!loadResult.isSuccess()) allSuccess = false;
@@ -779,7 +785,8 @@ public class ExchangeService {
         return allSuccess;
     }
 
-    private static ExchangeResult loadToPeriphery(ServerInfo peripheralServer, ServerInfo centralServer, String operationId) {
+    private static ExchangeResult loadToPeriphery(ServerInfo peripheralServer, ServerInfo centralServer,
+            String operationId, long fileSizeBytes) {
         String subOpId = "DP-" + (System.currentTimeMillis() % 1000);
         AppLogger.pushOperationId(subOpId);
 
@@ -916,7 +923,7 @@ public class ExchangeService {
             AppLogger.error(">>> ОШИБКА ЗАГРУЗКИ НА " + peripheralServer.getName() + ": " + e.getMessage() + " <<<");
             return new ExchangeResult(false, "Ошибка: " + e.getMessage());
         } finally {
-            AppLogger.result(st.resultText(stageLabel, stageSuccess));
+            AppLogger.result(st.resultText(stageLabel, stageSuccess, fileSizeBytes));
             AppLogger.popOperationId();
             AppLogger.setContextDbSign(previousContext);
         }
@@ -991,6 +998,26 @@ public class ExchangeService {
                     + server.getName());
         }
         return "smb://" + server.getIp() + "/" + share + "/" + folderName + "/";
+    }
+
+    /** Суммарный размер файлов обмена указанного вида на центральной базе. */
+    private static long exchangeFilesSize(ServerInfo centralServer, List<ServerInfo> targets, String suffix) {
+        if (centralServer == null || isBlank(centralServer.getShareName())) {
+            return 0;
+        }
+        SmbFileTransfer transfer = new SmbFileTransfer(centralServer.getIp(),
+                centralServer.getSmbUser(), centralServer.getSmbPassword());
+        String path = "smb://" + centralServer.getIp() + "/" + centralServer.getShareName() + "/CP/";
+        long total = 0;
+        for (ServerInfo target : targets) {
+            if (isBlank(target.getDbSign())) continue;
+            try {
+                total += Math.max(0, transfer.getSize(path, target.getDbSign().trim() + suffix));
+            } catch (Exception e) {
+                // Размер необязателен: результат этапа всё равно пишем.
+            }
+        }
+        return total;
     }
 
     private static long copyExchangeFile(ServerInfo sourceServer, ServerInfo targetServer,
@@ -1190,7 +1217,7 @@ public class ExchangeService {
 
     /**
      * Ждёт освобождения конфигуратора базы: его может держать старый
-     * автообмен. Проверка повторяется раз в минуту, всего до
+     * автообмен. Проверка повторяется раз в 20 секунд, всего до
      * {@link #BUSY_WAIT_LIMIT} раз. Возвращает {@code null}, если база
      * освободилась, иначе — причину, по которой ждать больше не имеет смысла.
      */
@@ -1204,12 +1231,12 @@ public class ExchangeService {
                 return null;
             }
             AppLogger.warn("Этап «" + stage + "» отложен: " + busy + ". Повтор через "
-                    + (RETRY_DELAY_MS / 1000) + " с (" + i + " из " + BUSY_WAIT_LIMIT + ").");
-            if (!sleep(RETRY_DELAY_MS)) {
+                    + (BUSY_RETRY_DELAY_MS / 1000) + " с (" + i + " из " + BUSY_WAIT_LIMIT + ").");
+            if (!sleep(BUSY_RETRY_DELAY_MS)) {
                 return busy;
             }
         }
-        return "конфигуратор базы занят больше " + (BUSY_WAIT_LIMIT * RETRY_DELAY_MS / 60000)
+        return "конфигуратор базы занят больше " + (BUSY_WAIT_LIMIT * BUSY_RETRY_DELAY_MS / 60000)
                 + " минут";
     }
 

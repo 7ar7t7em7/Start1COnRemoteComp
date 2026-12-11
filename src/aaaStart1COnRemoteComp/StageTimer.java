@@ -37,10 +37,27 @@ public class StageTimer {
     public long startedAt()  { return marks.isEmpty() ? 0 : marks.values().iterator().next(); }
     public long finishedAt() { long v = 0; for (long x : marks.values()) v = x; return v; }
 
-    /** Одна строка результата: действие, статус и длительность. */
+    /** Одна строка результата: действие, статус, размер (если есть) и длительность. */
     public String resultText(String label, boolean success) {
-        return label + " — " + (success ? "успешно" : "ошибка")
-                + ", " + String.format("%.1f с", durationSeconds());
+        return resultText(label, success, 0);
+    }
+
+    public String resultText(String label, boolean success, long sizeBytes) {
+        StringBuilder sb = new StringBuilder(label)
+                .append(" — ").append(success ? "успешно" : "ошибка");
+        if (success && sizeBytes > 0) {
+            sb.append(", ").append(kb(sizeBytes)).append(" КБ");
+        }
+        sb.append(", ").append(secondsText()).append(" с");
+        return sb.toString();
+    }
+
+    private String secondsText() {
+        return String.valueOf(Math.max(0, Math.round(durationSeconds())));
+    }
+
+    private static long kb(long bytes) {
+        return Math.max(1, Math.round(bytes / 1024.0));
     }
 
     private double durationSeconds() {
@@ -63,8 +80,8 @@ public class StageTimer {
         if (start == Long.MAX_VALUE) {
             AppLogger.result(label + " — " + status + ", нет данных");
         } else {
-            AppLogger.result(label + " — " + status + ", "
-                    + String.format("%.1f с", (end - start) / 1000.0));
+            long seconds = Math.max(0, Math.round((end - start) / 1000.0));
+            AppLogger.result(label + " — " + status + ", " + seconds + " с");
         }
     }
 
