@@ -169,6 +169,17 @@ public class MainController {
         });
         colLast.setStyle("-fx-alignment: CENTER;");
 
+        if (colAuto == null) {
+            // Совместимость со старым MainLayout.fxml: колонки ещё нет в FXML.
+            colAuto = new TreeTableColumn<>("Автообмен");
+            colAuto.setPrefWidth(220);
+            int stateIndex = treeTableView.getColumns().indexOf(colState);
+            treeTableView.getColumns().add(stateIndex < 0
+                    ? treeTableView.getColumns().size() : stateIndex, colAuto);
+            AppLogger.warn("В MainLayout.fxml нет колонки colAuto — создана программно; "
+                    + "обновите FXML на этом компьютере.");
+        }
+
         colAuto.setCellValueFactory(p -> {
             ServerInfo s = p.getValue().getValue();
             return new javafx.beans.property.SimpleStringProperty(autoExchangeText(s));
