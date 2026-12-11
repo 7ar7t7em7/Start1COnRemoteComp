@@ -1,6 +1,7 @@
 package aaaStart1COnRemoteComp;
 
 import javafx.collections.FXCollections;
+import javafx.collections.ListChangeListener;
 import javafx.collections.ObservableList;
 import javafx.collections.transformation.FilteredList;
 import javafx.beans.property.ReadOnlyStringWrapper;
@@ -419,6 +420,13 @@ public class MainController {
 
         logFiltered = new FilteredList<>(AppLogger.getUiLogData(), e -> true);
         logArea.setItems(logFiltered);
+
+        // Автопрокрутка к последней строке при добавлении записи.
+        AppLogger.getUiLogData().addListener((ListChangeListener<LogEntry>) change -> {
+            if (logArea.getItems().isEmpty()) return;
+            javafx.application.Platform.runLater(
+                    () -> logArea.scrollTo(logArea.getItems().size() - 1));
+        });
 
         refreshLogDbFilter();
         if (logDbFilter != null) {
