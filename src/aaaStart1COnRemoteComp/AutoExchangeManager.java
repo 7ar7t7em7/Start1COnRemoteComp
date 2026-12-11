@@ -74,6 +74,28 @@ public class AutoExchangeManager {
         return enabledIds.size();
     }
 
+    /**
+     * Сколько секунд осталось до следующего запуска ПБ.
+     * {@code -1} — автообмен ПБ выключен.
+     */
+    public long secondsUntilNextRun(ServerInfo server) {
+        if (server == null || server.isCentral() || server.getId() == null
+                || !enabledIds.contains(server.getId())) {
+            return -1;
+        }
+        long now = System.currentTimeMillis();
+        Long retry = retryAt.get(server.getId());
+        if (retry != null) {
+            return Math.max(0, (retry - now) / 1000);
+        }
+        Long last = lastSuccessAt.get(server.getId());
+        if (last == null) {
+            return 0;
+        }
+        long due = last + intervalMs(server);
+        return Math.max(0, (due - now) / 1000);
+    }
+
     /** Включает или выключает автообмен для одной ПБ. */
     public void setEnabled(ServerInfo server, boolean enabled) {
         if (server == null || server.isCentral()) {

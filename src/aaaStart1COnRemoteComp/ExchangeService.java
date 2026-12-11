@@ -6,6 +6,8 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -32,10 +34,38 @@ public class ExchangeService {
 
     /** Один обмен за раз: не даём ручному и автообмену пересечься. */
     private static final AtomicBoolean BUSY = new AtomicBoolean(false);
+    /** ПБ, для которых прямо сейчас идёт обмен (для колонки «Автообмен»). */
+    private static final Set<String> ACTIVE_IDS = ConcurrentHashMap.newKeySet();
 
     /** true — прямо сейчас выполняется обмен (ручной или авто). */
     public static boolean isBusy() {
         return BUSY.get();
+    }
+
+    /** true — для этой ПБ прямо сейчас выполняется обмен. */
+    public static boolean isExchangeActive(ServerInfo server) {
+        return server != null && server.getId() != null && ACTIVE_IDS.contains(server.getId());
+    }
+
+    private static void markActive(ServerInfo server) {
+        if (server == null || server.isCentral()) return;
+        server.ensureId();
+        if (server.getId() != null) ACTIVE_IDS.add(server.getId());
+    }
+
+    private static void markActive(List<ServerInfo> servers) {
+        if (servers == null) return;
+        for (ServerInfo server : servers) markActive(server);
+    }
+
+    private static void clearActive(ServerInfo server) {
+        if (server == null || server.getId() == null) return;
+        ACTIVE_IDS.remove(server.getId());
+    }
+
+    private static void clearActive(List<ServerInfo> servers) {
+        if (servers == null) return;
+        for (ServerInfo server : servers) clearActive(server);
     }
 
     /**
@@ -65,6 +95,7 @@ public class ExchangeService {
             return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
         }
         try {
+            markActive(peripheralServer);
             ExchangeResult step1 = unloadFromCentralLocked(centralServer, List.of(peripheralServer), true);
             if (!step1.isSuccess()) {
                 return step1;
@@ -77,6 +108,7 @@ public class ExchangeService {
             }
             return unloadFromPeripheryLocked(peripheralServer, centralServer, true);
         } finally {
+            clearActive(peripheralServer);
             BUSY.set(false);
         }
     }
@@ -91,8 +123,10 @@ public class ExchangeService {
             return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
         }
         try {
+            markActive(targets);
             return unloadFromCentralLocked(centralServer, targets, true);
         } finally {
+            clearActive(targets);
             BUSY.set(false);
         }
     }
@@ -104,8 +138,10 @@ public class ExchangeService {
             return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
         }
         try {
+            markActive(targets);
             return unloadFromCentralLocked(centralServer, targets, false);
         } finally {
+            clearActive(targets);
             BUSY.set(false);
         }
     }
@@ -339,8 +375,10 @@ public class ExchangeService {
             return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
         }
         try {
+            markActive(peripheralServer);
             return unloadFromPeripheryLocked(peripheralServer, centralServer, true);
         } finally {
+            clearActive(peripheralServer);
             BUSY.set(false);
         }
     }
@@ -352,8 +390,10 @@ public class ExchangeService {
             return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
         }
         try {
+            markActive(peripheralServer);
             return unloadFromPeripheryLocked(peripheralServer, centralServer, false);
         } finally {
+            clearActive(peripheralServer);
             BUSY.set(false);
         }
     }
@@ -365,6 +405,7 @@ public class ExchangeService {
             return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
         }
         try {
+            markActive(peripheralServer);
             StageTimer.resetRegistry();
             String fileName = peripheralServer.getDbSign().trim() + "1.zip";
             long size = ensureFileInFolder(centralServer, "PC", fileName);
@@ -377,6 +418,7 @@ public class ExchangeService {
             StageTimer.reportAll("Загрузка в центр из " + peripheralServer.getName(), result.isSuccess());
             return result;
         } finally {
+            clearActive(peripheralServer);
             BUSY.set(false);
         }
     }
@@ -388,6 +430,7 @@ public class ExchangeService {
             return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
         }
         try {
+            markActive(peripheralServer);
             StageTimer.resetRegistry();
             String fileName = peripheralServer.getDbSign().trim() + "0.zip";
             long size = ensureFileInFolder(peripheralServer, "CP", fileName);
@@ -400,6 +443,7 @@ public class ExchangeService {
             StageTimer.reportAll("Загрузка в " + peripheralServer.getName(), result.isSuccess());
             return result;
         } finally {
+            clearActive(peripheralServer);
             BUSY.set(false);
         }
     }
@@ -411,6 +455,7 @@ public class ExchangeService {
             return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
         }
         try {
+            markActive(targets);
             StageTimer.resetRegistry();
             boolean allSuccess = true;
             for (ServerInfo target : targets) {
@@ -431,6 +476,7 @@ public class ExchangeService {
                     ? "Загрузка в периферию завершена"
                     : "Не все ПБ удалось загрузить");
         } finally {
+            clearActive(targets);
             BUSY.set(false);
         }
     }

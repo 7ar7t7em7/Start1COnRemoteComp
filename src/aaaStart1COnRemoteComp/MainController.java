@@ -32,6 +32,8 @@ public class MainController {
 	@FXML
 	private TreeTableColumn<ServerInfo, String> colLast;
 	@FXML
+	private TreeTableColumn<ServerInfo, String> colAuto;
+	@FXML
 	private TreeTableColumn<ServerInfo, String> colState;
 
     @FXML
@@ -114,6 +116,13 @@ public class MainController {
         logArea.setContextMenu(logContextMenu);
 
         AppLogger.info("Приложение запущено.");
+
+        // Колонка «Автообмен»: обратный отсчёт перерисовываем раз в 5 секунд.
+        javafx.animation.Timeline autoColTimer = new javafx.animation.Timeline(
+                new javafx.animation.KeyFrame(javafx.util.Duration.seconds(5),
+                        e -> treeTableView.refresh()));
+        autoColTimer.setCycleCount(javafx.animation.Animation.INDEFINITE);
+        autoColTimer.play();
         ExchangeStateStore.setChangeListener(() -> javafx.application.Platform.runLater(() -> treeTableView.refresh()));
 
         jcifs.Config.setProperty("jcifs.smb.client.attrExpirationPeriod", "0");
@@ -155,6 +164,20 @@ public class MainController {
             }
         });
         colLast.setStyle("-fx-alignment: CENTER;");
+
+        colAuto.setCellValueFactory(p -> {
+            ServerInfo s = p.getValue().getValue();
+            return new javafx.beans.property.SimpleStringProperty(autoExchangeText(s));
+        });
+        colAuto.setCellFactory(_ -> new TreeTableCell<ServerInfo, String>() {
+            @Override
+            protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                setText(empty || item == null || item.isBlank() ? null : item);
+                setAlignment(javafx.geometry.Pos.CENTER);
+            }
+        });
+        colAuto.setStyle("-fx-alignment: CENTER;");
 
         colState.setCellValueFactory(p -> {
             ServerInfo server = p.getValue().getValue();
@@ -966,6 +989,18 @@ public class MainController {
         Thread thread = new Thread(pingTask);
         thread.setDaemon(true);
         thread.start();
+    }
+
+    /** Текст колонки «Автообмен»: идёт обмен, блокировка или обратный отсчёт. */
+    private String autoExchangeText(ServerInfo server) {
+        if (server == null || server.isCentral()) return "";
+        if (ExchangeService.isExchangeActive(server)) return "Идет обмен";
+        if (BlockedServers.isBlocked(server)) return "заблокирован";
+        if (autoExchange == null || !autoExchange.isEnabled(server)) return "";
+        long seconds = autoExchange.secondsUntilNextRun(server);
+        if (seconds < 0) return "";
+        long rounded = (seconds / 5) * 5;
+        return (rounded / 60) + " мин, " + (rounded % 60) + " сек";
     }
 
     /**
