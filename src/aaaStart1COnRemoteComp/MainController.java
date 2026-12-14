@@ -1018,14 +1018,14 @@ public class MainController {
             return;
         }
 
-        AppLogger.info("--- Проверка доступности: " + server.getName()
-                + " (" + server.getIp() + ") ---");
+        AppLogger.operation("Проверка доступности: " + server.getName()
+                + " (" + server.getIp() + ")");
 
         Task<Void> pingTask = new Task<>() {
             @Override
             protected Void call() {
                 if (ServerAvailabilityChecker.isAvailableThorough(server)) {
-                    AppLogger.info("Сервер " + server.getIp()
+                    AppLogger.result("Сервер " + server.getIp()
                             + " ДОСТУПЕН (Ping прошел успешно).");
                 } else {
                     AppLogger.warn("Сервер " + server.getIp()
