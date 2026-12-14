@@ -48,6 +48,12 @@ public class ServerInfo {
     /** Интервал автообмена в минутах; 0 — использовать значение по умолчанию. */
     private int intervalMinutes;
 
+    /**
+     * Суффикс рабочего каталога/имён файлов обмена (5–10 символов).
+     * Задаётся у центральной базы; ПБ используют суффикс родительской ЦБ.
+     */
+    private String exchangeSuffix;
+
     /** Значение интервала по умолчанию, если в карточке ПБ ничего не задано. */
     public static final int DEFAULT_INTERVAL_MINUTES = 30;
 
@@ -163,6 +169,19 @@ ensureId();
     /** Интервал автообмена в минутах; 0 — не задан (действует значение по умолчанию). */
     public int getIntervalMinutes() {
         return intervalMinutes;
+    }
+
+    public String getExchangeSuffix() {
+        return exchangeSuffix;
+    }
+
+    public void setExchangeSuffix(String exchangeSuffix) {
+        this.exchangeSuffix = exchangeSuffix == null ? null : exchangeSuffix.trim();
+    }
+
+    /** 5–10 символов: латиница, цифры, '_' и '-'. */
+    public static boolean isValidExchangeSuffix(String value) {
+        return value != null && value.trim().matches("[A-Za-z0-9_-]{5,10}");
     }
 
     public void setIntervalMinutes(int intervalMinutes) {

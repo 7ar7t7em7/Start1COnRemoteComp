@@ -354,7 +354,7 @@ public final class HangGuard {
                     continue;
                 }
                 configurators++;
-                if (normalizePath(entry.commandLine).contains(basePath)) {
+                if (commandLineHasBasePath(entry.commandLine, basePath)) {
                     return entry.pid;
                 }
                 if (sample == null) {
@@ -420,11 +420,44 @@ public final class HangGuard {
     }
 
     /**
-     * Наш процесс: конфигуратор (параметр {@code config}) нужной базы. {@code unload.bat}
+     * Наш процесс: конфигуратор (параметр {@code config}) нужной базы. {@code unload_<суффикс>.bat}
      * запускает 1С как {@code "<1cv7s.exe>" config /d"<база>" ...}.
      */
     private static boolean isOurs(String commandLine, String basePath) {
-        return isConfigurator(commandLine) && normalizePath(commandLine).contains(basePath);
+        return isConfigurator(commandLine) && commandLineHasBasePath(commandLine, basePath);
+    }
+
+    /**
+     * Ищет путь базы в командной строке как отдельный сегмент. Учитывает
+     * синтаксис 1С 7.7 {@code /DD:\...} и не путает {@code ...\Base} с {@code ...\Base2}.
+     */
+    private static boolean commandLineHasBasePath(String commandLine, String normalizedBasePath) {
+        if (normalizedBasePath == null || normalizedBasePath.isEmpty()) {
+            return false;
+        }
+        String norm = commandLine == null ? "" : commandLine.trim()
+                .toLowerCase(java.util.Locale.ROOT);
+        // /D<путь> и /D"<путь>" — убираем сам ключ, оставляя путь отдельным сегментом.
+        // Делаем это до замены прямых слэшей: иначе ключ превращается в \d.
+        norm = norm.replaceAll("(?i)/d", " ");
+        norm = norm.replace('/', '\\');
+        int from = 0;
+        while (true) {
+            int index = norm.indexOf(normalizedBasePath, from);
+            if (index < 0) return false;
+            int before = index - 1;
+            int after = index + normalizedBasePath.length();
+            boolean startOk = before < 0
+                    || !isPathWordChar(norm.charAt(before));
+            boolean endOk = after >= norm.length()
+                    || (!isPathWordChar(norm.charAt(after)) && norm.charAt(after) != '-');
+            if (startOk && endOk) return true;
+            from = index + 1;
+        }
+    }
+
+    private static boolean isPathWordChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_' || c == '.' || c == '-';
     }
 
     /**

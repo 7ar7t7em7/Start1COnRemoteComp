@@ -209,7 +209,14 @@ public class MainController {
                     ServerInfo server = getTreeTableRow() == null
                             ? null : getTreeTableRow().getItem();
                     if (server == null || server.isCentral()) return;
-                    ExchangeStateStore.clear(server);
+                    boolean wasRunning = ExchangeService.isExchangeActive(server);
+                    boolean stateCleared = ExchangeStateStore.clear(server);
+                    if (!wasRunning && (stateCleared || !ExchangeService.isExchangeActive(server))) {
+                        ServerInfo central = findCentralFor(server);
+                        if (central != null) {
+                            ExchangeService.clearExchangeTemp(central, server);
+                        }
+                    }
                     refreshTreeSafely();
                 });
                 clearMenu.getItems().add(clearItem);
@@ -650,6 +657,11 @@ public class MainController {
         ServerEditDialog dialog = new ServerEditDialog(getStage(), newServer, false, getPossibleParentNames(newServer));
         dialog.showAndWait();
         if (dialog.isOkClicked()) {
+            if (dialog.isCentralSelected()
+                    && !isExchangeSuffixUnique(null, dialog.getExchangeSuffix())) {
+                showWarning("Суффикс обмена уже используется другой центральной базой.");
+                return;
+            }
             dialog.applyToServer(newServer);
             servers.add(newServer);
             rebuildTree();
@@ -676,6 +688,11 @@ public class MainController {
         // не закрывая уже открытое окно.
         dialog.showNonModal(() -> {
             if (dialog.isOkClicked()) {
+                if (dialog.isCentralSelected()
+                        && !isExchangeSuffixUnique(server, dialog.getExchangeSuffix())) {
+                    showWarning("Суффикс обмена уже используется другой центральной базой.");
+                    return;
+                }
                 String oldName = server.getName();
                 dialog.applyToServer(server);
                 String newName = server.getName();
@@ -801,6 +818,17 @@ public class MainController {
     private boolean notBlank(String s) { return s != null && !s.isBlank(); }
     private boolean isBlank(String s) { return s == null || s.isBlank(); }
 
+    /** Суффикс обмена уникален среди центральных баз (без учёта регистра). */
+    private boolean isExchangeSuffixUnique(ServerInfo current, String suffix) {
+        if (isBlank(suffix)) return false;
+        String candidate = suffix.trim();
+        for (ServerInfo s : servers) {
+            if (s == current || !s.isCentral() || isBlank(s.getExchangeSuffix())) continue;
+            if (s.getExchangeSuffix().trim().equalsIgnoreCase(candidate)) return false;
+        }
+        return true;
+    }
+
     private void saveServers() {
         try {
             ServerStorage.save(servers);
@@ -829,6 +857,18 @@ public class MainController {
             }
         }
         return result;
+    }
+
+    /** Центральная база для указанной ПБ (по имени родителя). */
+    private ServerInfo findCentralFor(ServerInfo peripheral) {
+        if (peripheral == null) return null;
+        for (ServerInfo s : servers) {
+            if (s.isCentral() && s.getName() != null
+                    && s.getName().equals(peripheral.getParentName())) {
+                return s;
+            }
+        }
+        return null;
     }
 
     // ============================================================

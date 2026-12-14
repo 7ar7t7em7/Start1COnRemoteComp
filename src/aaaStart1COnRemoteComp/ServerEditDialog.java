@@ -38,6 +38,7 @@ public class ServerEditDialog {
     private TextField shareNameField; // НОВОЕ ПОЛЕ: Имя шары
     private TextField networkPathField; // Сетевой путь к папке PC
     private TextField intervalField; // Интервал автообмена в минутах
+    private TextField exchangeSuffixField; // Суффикс имён файлов обмена (только у ЦБ)
 
     public ServerEditDialog(Stage owner, ServerInfo server, boolean readOnly, List<String> possibleParents) {
         this(owner, server, readOnly, possibleParents, true);
@@ -81,6 +82,8 @@ public class ServerEditDialog {
         networkPathField = new TextField(); networkPathField.setMaxWidth(Double.MAX_VALUE);
         intervalField = new TextField(); intervalField.setMaxWidth(Double.MAX_VALUE);
         intervalField.setPromptText("пусто = " + ServerInfo.DEFAULT_INTERVAL_MINUTES + " мин");
+        exchangeSuffixField = new TextField(); exchangeSuffixField.setMaxWidth(Double.MAX_VALUE);
+        exchangeSuffixField.setPromptText("5–10 символов, например CB1");
         
         grid.add(new Label("Наименование:"), 0, 0);   grid.add(nameField, 1, 0);
         grid.add(new Label("Имя компьютера:"), 0, 1); grid.add(computerNameField, 1, 1);
@@ -100,6 +103,7 @@ public class ServerEditDialog {
         grid.add(centralCheckBox, 1, 12);
         grid.add(usePsExecCheckBox, 1, 13);
         grid.add(new Label("Интервал обмена (мин):"), 0, 14); grid.add(intervalField, 1, 14);
+        grid.add(new Label("Суффикс обмена (5–10):"), 0, 15); grid.add(exchangeSuffixField, 1, 15);
 
         Button okButton = new Button("OK");
         Button cancelButton = new Button("Отмена");
@@ -116,7 +120,7 @@ public class ServerEditDialog {
         buttons.setPadding(new Insets(10, 10, 10, 10));
 
         javafx.scene.layout.VBox root = new javafx.scene.layout.VBox(grid, buttons);
-        Scene scene = new Scene(root, 480, 560); // Увеличили высоту
+        Scene scene = new Scene(root, 480, 600); // Увеличили высоту
         stage.setScene(scene);
         
         scene.getAccelerators().put(new KeyCodeCombination(KeyCode.ESCAPE), () -> stage.close());
@@ -140,6 +144,7 @@ public class ServerEditDialog {
             shareNameField.setEditable(false);
             networkPathField.setEditable(false);
             intervalField.setEditable(false);
+            exchangeSuffixField.setEditable(false);
         }
 
         if (server != null) {
@@ -159,7 +164,12 @@ public class ServerEditDialog {
             networkPathField.setText(server.getNetworkPath());
             intervalField.setText(server.getIntervalMinutes() > 0
                     ? String.valueOf(server.getIntervalMinutes()) : "");
+            exchangeSuffixField.setText(server.getExchangeSuffix());
         }
+
+        centralCheckBox.selectedProperty().addListener(
+                (obs, oldVal, newVal) -> exchangeSuffixField.setDisable(!newVal));
+        exchangeSuffixField.setDisable(!centralCheckBox.isSelected());
     }
 
     private boolean isInputValid() {
@@ -168,6 +178,11 @@ public class ServerEditDialog {
         if (nameField.getText() == null || nameField.getText().isBlank()) error += "Не заполнено наименование.\n";
         if (computerNameField.getText() == null || computerNameField.getText().isBlank()) error += "Не заполнено имя компьютера.\n";
         if (ipField.getText() == null || ipField.getText().isBlank()) error += "Не заполнен IP-адрес.\n";
+
+        if (centralCheckBox.isSelected()
+                && !ServerInfo.isValidExchangeSuffix(exchangeSuffixField.getText())) {
+            error += "Суффикс обмена: от 5 до 10 символов (латиница, цифры, '_', '-').\n";
+        }
 
         String intervalText = intervalField.getText() == null ? "" : intervalField.getText().trim();
         if (!intervalText.isEmpty()) {
@@ -208,6 +223,8 @@ public class ServerEditDialog {
         s.setShareName(shareNameField.getText()); // Сохраняем имя шары
         s.setNetworkPath(networkPathField.getText());
         s.setIntervalMinutes(readIntervalMinutes());
+        s.setExchangeSuffix(centralCheckBox.isSelected()
+                ? exchangeSuffixField.getText() : null);
     }
 
     /** Пустое поле — 0, то есть интервал по умолчанию. */
@@ -224,6 +241,14 @@ public class ServerEditDialog {
     }
 
     public boolean isOkClicked() { return okClicked; }
+
+    public String getExchangeSuffix() {
+        return exchangeSuffixField == null ? null : exchangeSuffixField.getText();
+    }
+
+    public boolean isCentralSelected() {
+        return centralCheckBox != null && centralCheckBox.isSelected();
+    }
 
     /**
      * Открывает окно без блокировки основного приложения.

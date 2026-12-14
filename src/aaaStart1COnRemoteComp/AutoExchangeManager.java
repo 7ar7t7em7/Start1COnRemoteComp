@@ -1,24 +1,29 @@
 package aaaStart1COnRemoteComp;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Автообмен выбранных периферийных баз.
  *
  * Планировщик работает в отдельном daemon-потоке, пока открыто приложение.
  * Для каждой включённой ПБ запускает полный обмен (выгрузка ЦБ → загрузка ПБ →
- * выгрузка ПБ → загрузка ЦБ), строго по одной базе за раз. Интервал берётся
+ * выгрузка ПБ → загрузка ЦБ). Внутри одной ЦБ — строго по одной базе; ПБ
+ * разных ЦБ могут обмениваться одновременно. Интервал берётся
  * из карточки ПБ (поле «Интервал обмена»), если не задан — 30 минут.
  *
  * Выбор ПБ не сохраняется: после запуска приложения автообмен выключен для
  * всех, пользователь включает его вручную.
  *
  * Поведение при ошибках зависит от этапа: сбои этапов 1–3 повторяются через
- * 5 минут (не более 3 раз подряд), сбой этапа 4 — только в следующем цикле.
+ * 1 минуту (не более 10 раз подряд), сбой этапа 4 — только в следующем цикле.
+ * ПБ разных ЦБ обслуживаются параллельно, по одному воркеру на ЦБ.
  */
 public class AutoExchangeManager {
 
@@ -37,6 +42,10 @@ public class AutoExchangeManager {
     /** Время ближайшей попытки после ошибки или после включения галочки. */
     private final Map<String, Long> retryAt = new ConcurrentHashMap<>();
     private final Map<String, Integer> quickRetries = new ConcurrentHashMap<>();
+    /** По одному исполнителю на ЦБ: ПБ одной ЦБ идут последовательно, разные ЦБ — параллельно. */
+    private final Map<String, ExecutorService> centralWorkers = new ConcurrentHashMap<>();
+    private final Set<String> runningCentrals = ConcurrentHashMap.newKeySet();
+    private final Set<String> invalidSuffixWarned = ConcurrentHashMap.newKeySet();
 
     private volatile List<ServerInfo> servers = List.of();
     private Thread schedulerThread;
@@ -154,19 +163,38 @@ public class AutoExchangeManager {
         }
     }
 
-    private void tick() {
-        if (enabledIds.isEmpty() || ExchangeService.isBusy()) {
+    private synchronized void tick() {
+        if (enabledIds.isEmpty()) {
             return;
         }
         long now = System.currentTimeMillis();
-        ServerInfo next = null;
-        long earliest = Long.MAX_VALUE;
+        // Для каждой свободной ЦБ выбираем ближайшую созревшую ПБ.
+        Map<String, ServerInfo> nextByCentral = new HashMap<>();
+        Map<String, Long> dueByCentral = new HashMap<>();
         for (String id : enabledIds) {
             ServerInfo server = findById(id);
             if (server == null || server.isCentral()) {
                 continue;
             }
             if (BlockedServers.isBlocked(server)) {
+                continue;
+            }
+            ServerInfo central = findCentral(server);
+            if (central == null) {
+                continue;
+            }
+            central.ensureId();
+            String centralId = central.getId();
+            if (!ExchangeService.hasValidExchangeSuffix(central)) {
+                if (invalidSuffixWarned.add(centralId)) {
+                    AppLogger.warn("АВТООБМЕН: у ЦБ «" + central.getName()
+                            + "» не заполнен суффикс обмена — обмены этой ЦБ не запускаются.");
+                }
+                continue;
+            }
+            invalidSuffixWarned.remove(centralId);
+            if (runningCentrals.contains(centralId)
+                    || ExchangeService.isCentralBusy(central)) {
                 continue;
             }
             // Срок читаем из карточки ПБ при каждой проверке: изменение интервала
@@ -179,13 +207,36 @@ public class AutoExchangeManager {
                 Long lastSuccess = lastSuccessAt.get(id);
                 due = lastSuccess == null ? 0L : lastSuccess + intervalMs(server);
             }
-            if (due <= now && due < earliest) {
-                earliest = due;
-                next = server;
+            if (due <= now && due < dueByCentral.getOrDefault(centralId, Long.MAX_VALUE)) {
+                dueByCentral.put(centralId, due);
+                nextByCentral.put(centralId, server);
             }
         }
-        if (next != null) {
-            runFullExchange(next);
+        for (Map.Entry<String, ServerInfo> entry : nextByCentral.entrySet()) {
+            String centralId = entry.getKey();
+            ServerInfo peripheral = entry.getValue();
+            if (!runningCentrals.add(centralId)) {
+                continue;
+            }
+            try {
+                centralWorkers.computeIfAbsent(centralId, id -> Executors.newSingleThreadExecutor(r -> {
+                    Thread thread = new Thread(r, "AutoExchange-" + id);
+                    thread.setDaemon(true);
+                    return thread;
+                })).submit(() -> {
+                    try {
+                        runFullExchange(peripheral);
+                    } catch (Throwable t) {
+                        AppLogger.error("Автообмен: ошибка воркера ЦБ: " + t.getMessage());
+                    } finally {
+                        runningCentrals.remove(centralId);
+                        tick();
+                    }
+                });
+            } catch (RuntimeException e) {
+                runningCentrals.remove(centralId);
+                AppLogger.error("Автообмен: не удалось запустить воркер ЦБ: " + e.getMessage());
+            }
         }
     }
 
@@ -197,12 +248,12 @@ public class AutoExchangeManager {
                     + "» заблокирована: " + BlockedServers.reason(peripheral));
             return;
         }
-        // Страховка от частого повтора, если выполнение прервётся исключением.
-        retryAt.put(id, System.currentTimeMillis() + QUICK_RETRY_MS);
-
         ServerInfo central = findCentral(peripheral);
         if (central == null) {
             scheduleFailure(peripheral, "не найдена центральная база", null);
+            return;
+        }
+        if (!ExchangeService.hasValidExchangeSuffix(central)) {
             return;
         }
         if (!ServerAvailabilityChecker.isAvailable(peripheral)) {
@@ -210,14 +261,26 @@ public class AutoExchangeManager {
             return;
         }
 
+        // Страховка от частого повтора, если выполнение прервётся исключением.
+        retryAt.put(id, System.currentTimeMillis() + QUICK_RETRY_MS);
         AppLogger.milestone("АВТООБМЕН: ПБ «" + peripheral.getName() + "» — старт полного обмена (4 этапа)");
         StageTimer.resetRegistry();
         long exchangeStarted = System.currentTimeMillis();
         try {
             ExchangeService.ExchangeResult result = ExchangeService.fullExchange(peripheral, central);
             if (!result.isSuccess()) {
-                boolean busy = isBusyMessage(result.getMessage());
-                scheduleFailure(peripheral, result.getMessage(), busy ? null : lastStage(peripheral));
+                if (isBusyMessage(result.getMessage())) {
+                    // ЦБ занята ручным обменом: это не ошибка ПБ, счётчик не увеличиваем.
+                    retryAt.put(id, System.currentTimeMillis() + 2_000);
+                    return;
+                }
+                if (result.getMessage() != null
+                        && result.getMessage().contains("суффикс обмена")) {
+                    // Суффикс убрали/не заполнили: не расходуем попытки и не блокируем ПБ.
+                    retryAt.remove(id);
+                    return;
+                }
+                scheduleFailure(peripheral, result.getMessage(), lastStage(peripheral));
                 return;
             }
 
@@ -243,9 +306,10 @@ public class AutoExchangeManager {
         return state == null ? null : state.getStage();
     }
 
-    /** Обмен не начался, потому что уже идёт другой (ручной или авто). */
+    /** Обмен не начался, потому что ЦБ уже занята (ручным или авто). */
     private static boolean isBusyMessage(String message) {
-        return message != null && message.contains("Уже выполняется другой обмен");
+        return message != null && message.toLowerCase(java.util.Locale.ROOT)
+                .contains("уже выполняется обмен");
     }
 
     /** Интервал автообмена ПБ в миллисекундах (из карточки, иначе 30 минут). */

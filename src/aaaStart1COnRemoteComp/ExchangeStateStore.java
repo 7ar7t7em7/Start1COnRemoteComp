@@ -195,19 +195,21 @@ public final class ExchangeStateStore {
     }
 
     /** Очищает сохранённое состояние обмена ПБ (пункт «Очистить» в колонке этапа). */
-    public static synchronized void clear(ServerInfo server) {
-        if (server == null || server.isCentral()) return;
+    public static synchronized boolean clear(ServerInfo server) {
+        if (server == null || server.isCentral()) return false;
         server.ensureId();
         ExchangeState state = STATES.get(server.getId());
         if (state != null && state.getStatus() == ExchangeStatus.RUNNING) {
             AppLogger.warn("Нельзя очистить состояние: для ПБ «" + server.getName()
                     + "» идёт обмен.");
-            return;
+            return false;
         }
         if (STATES.remove(server.getId()) != null) {
             persistAndNotify();
             AppLogger.info("Состояние обмена ПБ «" + server.getName() + "» очищено.");
+            return true;
         }
+        return false;
     }
 
     private static void persistAndNotify() {

@@ -9,8 +9,9 @@ import java.util.Map;
 /** Собирает метки времени этапа обмена и печатает сводку. */
 public class StageTimer {
 
-    /** Все таймеры текущей операции, чтобы напечатать сводку в порядке этапов. */
-    private static final List<StageTimer> registry = new ArrayList<>();
+    /** Все таймеры текущей операции/потока, чтобы напечатать сводку в порядке этапов. */
+    private static final ThreadLocal<List<StageTimer>> registry =
+            ThreadLocal.withInitial(ArrayList::new);
 
     private final String title;
     private final int stageNo;
@@ -21,10 +22,10 @@ public class StageTimer {
     public StageTimer(int stageNo, String title) {
         this.stageNo = stageNo;
         this.title = title;
-        registry.add(this);
+        registry.get().add(this);
     }
 
-    public static void resetRegistry() { registry.clear(); }
+    public static void resetRegistry() { registry.get().clear(); }
 
     public void mark(String name) { markAt(name, System.currentTimeMillis()); }
 
@@ -67,7 +68,11 @@ public class StageTimer {
 
     /** Сводка в порядке нумерации этапов, а не в порядке вложенности вызовов. */
     public static void reportAll(String label, boolean success) {
-        List<StageTimer> sorted = new ArrayList<>(registry);
+        List<StageTimer> sorted = new ArrayList<>(registry.get());
+        if (sorted.isEmpty()) {
+            // Операция не началась (например, отказ по занятой ЦБ) — сводку не пишем.
+            return;
+        }
         sorted.sort(Comparator.comparingInt(t -> t.stageNo));
         long start = Long.MAX_VALUE;
         long end = 0;

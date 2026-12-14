@@ -3,12 +3,14 @@ package aaaStart1COnRemoteComp;
 import java.io.File;
 import java.nio.charset.Charset;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Выполняет обмен данными между центральными и периферийными серверами 1С.
@@ -32,14 +34,105 @@ public class ExchangeService {
     private static final int COPY_POLL_SECONDS = 15;
     private static final int COPY_POLL_INTERVAL_MS = 1000;
 
-    /** Один обмен за раз: не даём ручному и автообмену пересечься. */
-    private static final AtomicBoolean BUSY = new AtomicBoolean(false);
+    /** Блокировки: отдельно по ЦБ и по конкретной базе (компьютер + путь). */
+    private static final ConcurrentHashMap<String, ReentrantLock> LOCKS = new ConcurrentHashMap<>();
     /** ПБ, для которых прямо сейчас идёт обмен (для колонки «Автообмен»). */
     private static final Set<String> ACTIVE_IDS = ConcurrentHashMap.newKeySet();
 
+    private static final class ExchangeLocks implements AutoCloseable {
+        private final List<ReentrantLock> acquired;
+
+        ExchangeLocks(List<ReentrantLock> acquired) {
+            this.acquired = acquired;
+        }
+
+        @Override
+        public void close() {
+            for (int i = acquired.size() - 1; i >= 0; i--) {
+                acquired.get(i).unlock();
+            }
+        }
+    }
+
+    private static String centralLockKey(ServerInfo centralServer) {
+        centralServer.ensureId();
+        return "c:" + centralServer.getId();
+    }
+
+    private static String dbLockKey(ServerInfo server) {
+        if (server == null) return null;
+        String host = normalizeKey(server.getComputerName()) + "|" + normalizeKey(server.getIp());
+        String path = normalizeKey(server.getDatabasePath());
+        while (path.endsWith("\\")) {
+            path = path.substring(0, path.length() - 1);
+        }
+        if (path.isEmpty()) path = normalizeKey(server.getId());
+        if (host.isBlank() && path.isBlank()) return null;
+        return "d:" + host + "|" + path;
+    }
+
+    private static String normalizeKey(String value) {
+        if (value == null) return "";
+        return value.trim().toLowerCase(Locale.ROOT).replace('/', '\\');
+    }
+
+    private static ExchangeLocks acquireLocks(ServerInfo centralServer, List<ServerInfo> peripherals) {
+        if (centralServer == null) return null;
+        TreeSet<String> keys = new TreeSet<>();
+        keys.add(centralLockKey(centralServer));
+        String centralDb = dbLockKey(centralServer);
+        if (centralDb != null) keys.add(centralDb);
+        if (peripherals != null) {
+            for (ServerInfo peripheral : peripherals) {
+                String key = dbLockKey(peripheral);
+                if (key != null) keys.add(key);
+            }
+        }
+        List<ReentrantLock> acquired = new ArrayList<>();
+        for (String key : keys) {
+            ReentrantLock lock = LOCKS.computeIfAbsent(key, k -> new ReentrantLock());
+            if (!lock.tryLock()) {
+                for (int i = acquired.size() - 1; i >= 0; i--) {
+                    acquired.get(i).unlock();
+                }
+                return null;
+            }
+            acquired.add(lock);
+        }
+        return new ExchangeLocks(acquired);
+    }
+
+    private static ExchangeResult busyError(ServerInfo centralServer) {
+        String name = centralServer == null ? "?" : centralServer.getName();
+        String message = "Для ЦБ «" + name
+                + "» уже выполняется обмен. Дождитесь его завершения или выберите ПБ другой ЦБ.";
+        AppLogger.warn(message);
+        return new ExchangeResult(false, message);
+    }
+
     /** true — прямо сейчас выполняется обмен (ручной или авто). */
     public static boolean isBusy() {
-        return BUSY.get();
+        return !ACTIVE_IDS.isEmpty();
+    }
+
+    /** true — для этой ЦБ уже выполняется обмен. */
+    public static boolean isCentralBusy(ServerInfo centralServer) {
+        if (centralServer == null) return false;
+        ReentrantLock lock = LOCKS.get(centralLockKey(centralServer));
+        return lock != null && lock.isLocked();
+    }
+
+    /** true — у ЦБ заполнен корректный суффикс обмена (5–10 символов). */
+    public static boolean hasValidExchangeSuffix(ServerInfo centralServer) {
+        return centralServer != null && ServerInfo.isValidExchangeSuffix(centralServer.getExchangeSuffix());
+    }
+
+    private static ExchangeResult suffixError(ServerInfo centralServer) {
+        String name = centralServer == null ? "?" : centralServer.getName();
+        String message = "У центральной базы «" + name
+                + "» не заполнен суффикс обмена (5–10 символов). Обмен остановлен.";
+        AppLogger.error(message);
+        return new ExchangeResult(false, message);
     }
 
     /** true — для этой ПБ прямо сейчас выполняется обмен. */
@@ -86,13 +179,15 @@ public class ExchangeService {
 
     /**
      * Полный обмен одной периферийной базы: выгрузка ЦБ → загрузка ПБ →
-     * выгрузка ПБ → загрузка ЦБ. Держит общую блокировку весь цикл, поэтому
-     * ручной и автообмен не могут перемешаться между этапами.
+     * выгрузка ПБ → загрузка ЦБ. Блокируются ЦБ и базы участников.
      */
     public static ExchangeResult fullExchange(ServerInfo peripheralServer, ServerInfo centralServer) {
-        if (!BUSY.compareAndSet(false, true)) {
-            AppLogger.warn("Обмен не запущен: уже выполняется другой обмен (ручной или авто).");
-            return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
+        if (!hasValidExchangeSuffix(centralServer)) {
+            return suffixError(centralServer);
+        }
+        ExchangeLocks locks = acquireLocks(centralServer, List.of(peripheralServer));
+        if (locks == null) {
+            return busyError(centralServer);
         }
         try {
             markActive(peripheralServer);
@@ -109,7 +204,7 @@ public class ExchangeService {
             return unloadFromPeripheryLocked(peripheralServer, centralServer, true);
         } finally {
             clearActive(peripheralServer);
-            BUSY.set(false);
+            locks.close();
         }
     }
 
@@ -118,31 +213,37 @@ public class ExchangeService {
      * Один обмен за раз: если уже идёт другой, возвращает ошибку.
      */
     public static ExchangeResult unloadFromCentral(ServerInfo centralServer, List<ServerInfo> targets) {
-        if (!BUSY.compareAndSet(false, true)) {
-            AppLogger.warn("Обмен не запущен: уже выполняется другой обмен (ручной или авто).");
-            return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
+        if (!hasValidExchangeSuffix(centralServer)) {
+            return suffixError(centralServer);
+        }
+        ExchangeLocks locks = acquireLocks(centralServer, targets);
+        if (locks == null) {
+            return busyError(centralServer);
         }
         try {
             markActive(targets);
             return unloadFromCentralLocked(centralServer, targets, true);
         } finally {
             clearActive(targets);
-            BUSY.set(false);
+            locks.close();
         }
     }
 
     /** Только выгрузка из центра и раскладка файлов по ПБ, без загрузки в ПБ. */
     public static ExchangeResult unloadFromCentralOnly(ServerInfo centralServer, List<ServerInfo> targets) {
-        if (!BUSY.compareAndSet(false, true)) {
-            AppLogger.warn("Обмен не запущен: уже выполняется другой обмен (ручной или авто).");
-            return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
+        if (!hasValidExchangeSuffix(centralServer)) {
+            return suffixError(centralServer);
+        }
+        ExchangeLocks locks = acquireLocks(centralServer, targets);
+        if (locks == null) {
+            return busyError(centralServer);
         }
         try {
             markActive(targets);
             return unloadFromCentralLocked(centralServer, targets, false);
         } finally {
             clearActive(targets);
-            BUSY.set(false);
+            locks.close();
         }
     }
 
@@ -206,11 +307,13 @@ public class ExchangeService {
 
             transfer.mkdir(remoteShare, "Log");
 
-            String batContent = createUnloadBatContent(centralServer);
+            String batContent = createUnloadBatContent(centralServer, centralServer);
 
             // BAT загружаем один раз, PRM — перед каждой попыткой: имя лога
             // уникально, чтобы ошибка не затиралась следующей попыткой.
-            transfer.uploadBytes(batContent.getBytes(Charset.forName("Cp1251")), remoteShare, "unload.bat");
+            String batName = batFileName(centralServer);
+            String prmName = prmFileName(centralServer);
+            transfer.uploadBytes(batContent.getBytes(Charset.forName("Cp1251")), remoteShare, batName);
             st.mark("bat");
 
             File localLog = null;
@@ -221,13 +324,13 @@ public class ExchangeService {
             for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
                 for (ServerInfo target : targets) ExchangeStateStore.updateAttempt(target, attempt, mainOpId);
 
-                String logFileName = generateLogFileName(fromSign, toSigns);
+                String logFileName = generateLogFileName(centralServer, fromSign, toSigns);
                 String prmContent = createUnloadPrmContent(logFileName, writeToString);
                 try {
                     transfer.uploadBytes(prmContent.getBytes(Charset.forName("Cp1251")),
-                            remoteShare, "aeparams.prm");
+                            remoteShare, prmName);
                 } catch (Exception e) {
-                    AppLogger.error("Не удалось загрузить aeparams.prm для попытки " + attempt
+                    AppLogger.error("Не удалось загрузить " + prmName + " для попытки " + attempt
                             + ": " + e.getMessage());
                     return new ExchangeResult(false, "Не удалось подготовить параметры 1С: " + e.getMessage());
                 }
@@ -247,7 +350,7 @@ public class ExchangeService {
                         transfer, logShare, logFileName);
                 RemoteExecutor.ExecutionResult execResult;
                 try {
-                    execResult = RemoteExecutor.execute(centralServer, "c:\\\\ae\\\\unload.bat");
+                    execResult = RemoteExecutor.execute(centralServer, batRemotePath(centralServer));
                 } catch (Exception e) {
                     if (guard != null) {
                         guard.stop();
@@ -307,7 +410,7 @@ public class ExchangeService {
                         return new ExchangeResult(false, logResult.getErrorMessage());
                     }
                     if (attempt < MAX_RETRIES) {
-                        AppLogger.info("Повторяем запуск с новым aeparams.prm через 10 секунд.");
+                        AppLogger.info("Повторяем запуск с новым " + prmName + " через 10 секунд.");
                         Thread.sleep(10000);
                     } else {
                         return new ExchangeResult(false, "Выгрузка не удалась после " + MAX_RETRIES
@@ -370,45 +473,54 @@ public class ExchangeService {
      * Один обмен за раз: если уже идёт другой, возвращает ошибку.
      */
     public static ExchangeResult unloadFromPeriphery(ServerInfo peripheralServer, ServerInfo centralServer) {
-        if (!BUSY.compareAndSet(false, true)) {
-            AppLogger.warn("Обмен не запущен: уже выполняется другой обмен (ручной или авто).");
-            return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
+        if (!hasValidExchangeSuffix(centralServer)) {
+            return suffixError(centralServer);
+        }
+        ExchangeLocks locks = acquireLocks(centralServer, List.of(peripheralServer));
+        if (locks == null) {
+            return busyError(centralServer);
         }
         try {
             markActive(peripheralServer);
             return unloadFromPeripheryLocked(peripheralServer, centralServer, true);
         } finally {
             clearActive(peripheralServer);
-            BUSY.set(false);
+            locks.close();
         }
     }
 
     /** Только выгрузка из ПБ и раскладка файла в PC ЦБ (или Temp), без загрузки в ЦБ. */
     public static ExchangeResult unloadFromPeripheryOnly(ServerInfo peripheralServer, ServerInfo centralServer) {
-        if (!BUSY.compareAndSet(false, true)) {
-            AppLogger.warn("Обмен не запущен: уже выполняется другой обмен (ручной или авто).");
-            return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
+        if (!hasValidExchangeSuffix(centralServer)) {
+            return suffixError(centralServer);
+        }
+        ExchangeLocks locks = acquireLocks(centralServer, List.of(peripheralServer));
+        if (locks == null) {
+            return busyError(centralServer);
         }
         try {
             markActive(peripheralServer);
             return unloadFromPeripheryLocked(peripheralServer, centralServer, false);
         } finally {
             clearActive(peripheralServer);
-            BUSY.set(false);
+            locks.close();
         }
     }
 
     /** Загружает в ЦБ ранее выгруженный файл ПБ (из PC ЦБ или Temp). */
     public static ExchangeResult loadToCenterOnly(ServerInfo centralServer, ServerInfo peripheralServer) {
-        if (!BUSY.compareAndSet(false, true)) {
-            AppLogger.warn("Обмен не запущен: уже выполняется другой обмен (ручной или авто).");
-            return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
+        if (!hasValidExchangeSuffix(centralServer)) {
+            return suffixError(centralServer);
+        }
+        ExchangeLocks locks = acquireLocks(centralServer, List.of(peripheralServer));
+        if (locks == null) {
+            return busyError(centralServer);
         }
         try {
             markActive(peripheralServer);
             StageTimer.resetRegistry();
             String fileName = peripheralServer.getDbSign().trim() + "1.zip";
-            long size = ensureFileInFolder(centralServer, "PC", fileName);
+            long size = ensureFileInFolder(centralServer, peripheralServer, centralServer, "PC", fileName);
             if (size <= 0) {
                 return new ExchangeResult(false, "Файл " + fileName
                         + " не найден ни в PC центральной базы, ни в папке Temp.");
@@ -419,21 +531,24 @@ public class ExchangeService {
             return result;
         } finally {
             clearActive(peripheralServer);
-            BUSY.set(false);
+            locks.close();
         }
     }
 
     /** Загружает в ПБ ранее выгруженный файл ЦБ (из CP ПБ или Temp). */
     public static ExchangeResult loadToPeripheryOnly(ServerInfo peripheralServer, ServerInfo centralServer) {
-        if (!BUSY.compareAndSet(false, true)) {
-            AppLogger.warn("Обмен не запущен: уже выполняется другой обмен (ручной или авто).");
-            return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
+        if (!hasValidExchangeSuffix(centralServer)) {
+            return suffixError(centralServer);
+        }
+        ExchangeLocks locks = acquireLocks(centralServer, List.of(peripheralServer));
+        if (locks == null) {
+            return busyError(centralServer);
         }
         try {
             markActive(peripheralServer);
             StageTimer.resetRegistry();
             String fileName = peripheralServer.getDbSign().trim() + "0.zip";
-            long size = ensureFileInFolder(peripheralServer, "CP", fileName);
+            long size = ensureFileInFolder(centralServer, peripheralServer, peripheralServer, "CP", fileName);
             if (size <= 0) {
                 return new ExchangeResult(false, "Файл " + fileName
                         + " не найден ни в CP периферийной базы, ни в папке Temp.");
@@ -444,15 +559,18 @@ public class ExchangeService {
             return result;
         } finally {
             clearActive(peripheralServer);
-            BUSY.set(false);
+            locks.close();
         }
     }
 
     /** Загружает в выбранные ПБ ранее выгруженные файлы ЦБ. */
     public static ExchangeResult loadToPeripherals(ServerInfo centralServer, List<ServerInfo> targets) {
-        if (!BUSY.compareAndSet(false, true)) {
-            AppLogger.warn("Обмен не запущен: уже выполняется другой обмен (ручной или авто).");
-            return new ExchangeResult(false, "Уже выполняется другой обмен. Дождитесь его завершения.");
+        if (!hasValidExchangeSuffix(centralServer)) {
+            return suffixError(centralServer);
+        }
+        ExchangeLocks locks = acquireLocks(centralServer, targets);
+        if (locks == null) {
+            return busyError(centralServer);
         }
         try {
             markActive(targets);
@@ -460,7 +578,7 @@ public class ExchangeService {
             boolean allSuccess = true;
             for (ServerInfo target : targets) {
                 String fileName = target.getDbSign().trim() + "0.zip";
-                long size = ensureFileInFolder(target, "CP", fileName);
+                long size = ensureFileInFolder(centralServer, target, target, "CP", fileName);
                 if (size <= 0) {
                     AppLogger.error("Загрузка в " + target.getName() + ": файл " + fileName
                             + " не найден ни в CP, ни в Temp.");
@@ -477,12 +595,13 @@ public class ExchangeService {
                     : "Не все ПБ удалось загрузить");
         } finally {
             clearActive(targets);
-            BUSY.set(false);
+            locks.close();
         }
     }
 
-    /** Проверяет файл в каталоге сервера; если его нет — копирует из локального Temp. */
-    private static long ensureFileInFolder(ServerInfo host, String folder, String fileName) {
+    /** Проверяет файл в каталоге сервера; если его нет — копирует из локального Temp ПБ. */
+    private static long ensureFileInFolder(ServerInfo centralServer, ServerInfo peripheralServer,
+            ServerInfo host, String folder, String fileName) {
         try {
             SmbFileTransfer transfer = new SmbFileTransfer(host.getIp(),
                     host.getSmbUser(), host.getSmbPassword());
@@ -490,13 +609,14 @@ public class ExchangeService {
             if (transfer.exists(path, fileName)) {
                 return transfer.getSize(path, fileName);
             }
-            File local = AppPaths.temp().resolve(fileName).toFile();
+            File dir = exchangeTempDir(centralServer, peripheralServer);
+            File local = new File(dir, fileName);
             if (!local.isFile()) {
                 AppLogger.error("Файл " + fileName + " не найден ни в " + path + ", ни в "
-                        + AppPaths.temp());
+                        + dir.getAbsolutePath());
                 return 0;
             }
-            AppLogger.warn("Файл " + fileName + " найден в " + AppPaths.temp()
+            AppLogger.warn("Файл " + fileName + " найден в " + dir.getAbsolutePath()
                     + "; копируем в " + path);
             transfer.upload(local.getAbsolutePath(), path, fileName);
             if (!transfer.exists(path, fileName)) {
@@ -554,8 +674,10 @@ public class ExchangeService {
 
             transfer.mkdir(remoteShare, "Log");
 
-            String batContent = createUnloadBatContent(peripheralServer);
-            transfer.uploadBytes(batContent.getBytes(Charset.forName("Cp866")), remoteShare, "unload.bat");
+            String batContent = createUnloadBatContent(peripheralServer, centralServer);
+            String batName = batFileName(centralServer);
+            String prmName = prmFileName(centralServer);
+            transfer.uploadBytes(batContent.getBytes(Charset.forName("Cp866")), remoteShare, batName);
             st.mark("bat");
 
             LogMonitor.LogResult successfulLogResult = null;
@@ -563,16 +685,16 @@ public class ExchangeService {
             for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
                 ExchangeStateStore.updateAttempt(peripheralServer, attempt, mainOpId);
 
-                String logFileName = generateLogFileName(
+                String logFileName = generateLogFileName(centralServer,
                         peripheralServer.getDbSign() != null ? peripheralServer.getDbSign().trim() : "",
                         centralServer.getDbSign() != null ? centralServer.getDbSign().trim() : ""
                 );
                 String prmContent = createUnloadPrmContent(logFileName, centralServer.getDbSign().trim());
                 try {
                     transfer.uploadBytes(prmContent.getBytes(Charset.forName("Cp1251")),
-                            remoteShare, "aeparams.prm");
+                            remoteShare, prmName);
                 } catch (Exception e) {
-                    AppLogger.error("Не удалось загрузить aeparams.prm для попытки " + attempt
+                    AppLogger.error("Не удалось загрузить " + prmName + " для попытки " + attempt
                             + ": " + e.getMessage());
                     return new ExchangeResult(false, "Не удалось подготовить параметры 1С: " + e.getMessage());
                 }
@@ -591,7 +713,7 @@ public class ExchangeService {
                         transfer, logShare, logFileName);
                 RemoteExecutor.ExecutionResult execResult;
                 try {
-                    execResult = RemoteExecutor.execute(peripheralServer, "c:\\\\ae\\\\unload.bat");
+                    execResult = RemoteExecutor.execute(peripheralServer, batRemotePath(centralServer));
                 } catch (Exception e) {
                     if (guard != null) {
                         guard.stop();
@@ -651,7 +773,7 @@ public class ExchangeService {
                         return new ExchangeResult(false, logResult.getErrorMessage());
                     }
                     if (attempt < MAX_RETRIES) {
-                        AppLogger.info("Повторяем запуск с новым aeparams.prm через 10 секунд.");
+                        AppLogger.info("Повторяем запуск с новым " + prmName + " через 10 секунд.");
                         Thread.sleep(10000);
                     } else {
                         return new ExchangeResult(false, "Выгрузка на периферии не удалась после " + MAX_RETRIES
@@ -679,7 +801,8 @@ public class ExchangeService {
             // Только если выгрузка прошла успешно, копируем файл
             String fileName = peripheralServer.getDbSign().trim() + "1.zip";
             String fallbackMessage = "Каталог PC центральной базы недоступен. Файл "
-                    + fileName + " скопирован в папку " + AppPaths.temp();
+                    + fileName + " скопирован в папку "
+                    + exchangeTempDir(centralServer, peripheralServer).getAbsolutePath();
             CopyResult copy = copyExchangeFileWithFallback(peripheralServer, centralServer,
                     fileName, "PC", fallbackMessage);
             long copiedBytes = copy.bytes;
@@ -694,7 +817,8 @@ public class ExchangeService {
 
                 if (loadToCenter) {
                     if (!copy.onTarget) {
-                        AppLogger.error("Файл " + fileName + " остался в " + AppPaths.temp()
+                        AppLogger.error("Файл " + fileName + " остался в "
+                                + exchangeTempDir(centralServer, peripheralServer).getAbsolutePath()
                                 + "; загрузка в ЦБ невозможна.");
                         ExchangeStateStore.finish(peripheralServer, ExchangeStatus.FAILED,
                                 "Файл обмена не попал в PC центральной базы", 0, mainOpId);
@@ -771,25 +895,27 @@ public class ExchangeService {
                     centralServer.getSmbUser(), centralServer.getSmbPassword());
             transfer.mkdir(remoteShare, "Log");
 
-            String batContent = createUnloadBatContent(centralServer);
+            String batContent = createUnloadBatContent(centralServer, centralServer);
 
             String fromSign = peripheralServer.getDbSign() != null ? peripheralServer.getDbSign().trim() : "";
             String toSign = centralServer.getDbSign() != null ? centralServer.getDbSign().trim() : "";
 
-            transfer.uploadBytes(batContent.getBytes(Charset.forName("Cp1251")), remoteShare, "unload.bat");
+            String batName = batFileName(centralServer);
+            String prmName = prmFileName(centralServer);
+            transfer.uploadBytes(batContent.getBytes(Charset.forName("Cp1251")), remoteShare, batName);
             st.mark("bat");
 
             int lockRetries = 0;
             for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
                 ExchangeStateStore.updateAttempt(peripheralServer, attempt, operationId);
 
-                String logFileName = generateLogFileName(fromSign, toSign);
+                String logFileName = generateLogFileName(centralServer, fromSign, toSign);
                 String prmContent = createLoadPrmContent(logFileName, peripheralServer.getDbSign().trim());
                 try {
                     transfer.uploadBytes(prmContent.getBytes(Charset.forName("Cp1251")),
-                            remoteShare, "aeparams.prm");
+                            remoteShare, prmName);
                 } catch (Exception e) {
-                    AppLogger.error("Не удалось загрузить aeparams.prm для попытки " + attempt
+                    AppLogger.error("Не удалось загрузить " + prmName + " для попытки " + attempt
                             + ": " + e.getMessage());
                     return new ExchangeResult(false, "Не удалось подготовить параметры 1С: " + e.getMessage());
                 }
@@ -808,7 +934,7 @@ public class ExchangeService {
                         transfer, logShare, logFileName);
                 RemoteExecutor.ExecutionResult execResult;
                 try {
-                    execResult = RemoteExecutor.execute(centralServer, "c:\\\\ae\\\\unload.bat");
+                    execResult = RemoteExecutor.execute(centralServer, batRemotePath(centralServer));
                 } catch (Exception e) {
                     if (guard != null) {
                         guard.stop();
@@ -844,6 +970,8 @@ public class ExchangeService {
                     if (logResult.isSuccess()) {
                         st.mark("лог скачан");
                         stageSuccess = true;
+                        deleteExchangeTempFile(centralServer, peripheralServer,
+                                peripheralServer.getDbSign().trim() + "1.zip");
                         return new ExchangeResult(true, "Загрузка в центр завершена успешно");
                     } else {
                         AppLogger.warn("Попытка загрузки в центр " + attempt + " завершилась ошибкой.");
@@ -988,7 +1116,8 @@ public class ExchangeService {
             }
 
             String fallbackMessage = "Каталог CP периферийной базы недоступен. Файл "
-                    + zipFileName + " скопирован в папку " + AppPaths.temp();
+                    + zipFileName + " скопирован в папку "
+                    + exchangeTempDir(centralServer, peripheral).getAbsolutePath();
             CopyResult copy = copyExchangeFileWithFallback(centralServer, peripheral,
                     zipFileName, "CP", fallbackMessage);
             if (copy.bytes > 0) {
@@ -997,7 +1126,8 @@ public class ExchangeService {
                 if (load) {
                     if (!copy.onTarget) {
                         AppLogger.error("Файл " + zipFileName + " остался в "
-                                + AppPaths.temp() + "; загрузка в ПБ невозможна.");
+                                + exchangeTempDir(centralServer, peripheral).getAbsolutePath()
+                                + "; загрузка в ПБ невозможна.");
                         ExchangeStateStore.finish(peripheral, ExchangeStatus.FAILED,
                                 "Файл обмена не попал в CP периферийной базы", 0, operationId);
                         allSuccess = false;
@@ -1057,23 +1187,26 @@ public class ExchangeService {
                     peripheralServer.getSmbUser(), peripheralServer.getSmbPassword());
             transfer.mkdir(remoteShare, "Log");
 
-            String batContent = createPeripheryLoadBatContent(peripheralServer);
+            String batContent = createPeripheryLoadBatContent(peripheralServer, centralServer);
+            String batName = batFileName(centralServer);
+            String prmName = prmFileName(centralServer);
 
             String fromSign = centralServer.getDbSign() != null ? centralServer.getDbSign().trim() : "";
             String toSign = peripheralServer.getDbSign() != null ? peripheralServer.getDbSign().trim() : "";
             int lockRetries = 0;
             for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
                 ExchangeStateStore.updateAttempt(peripheralServer, attempt, operationId);
-                String logFileName = generateLogFileName(fromSign, toSign);
+                String logFileName = generateLogFileName(centralServer, fromSign, toSign);
 
                 String prmContent = createPeripheryLoadPrmContent(logFileName, centralServer.getDbSign().trim());
 
                 // Загружаем файлы разом
-                transfer.uploadBytes(batContent.getBytes(Charset.forName("Cp1251")), remoteShare, "unload.bat");
-                transfer.uploadBytes(prmContent.getBytes(Charset.forName("Cp1251")), remoteShare, "aeparams.prm");
+                transfer.uploadBytes(batContent.getBytes(Charset.forName("Cp1251")), remoteShare, batName);
+                transfer.uploadBytes(prmContent.getBytes(Charset.forName("Cp1251")), remoteShare, prmName);
                 st.mark("bat+prm");
 
-                AppLogger.info("Загружены unload.bat и aeparams.prm; Попытка загрузки " + attempt + " из " + MAX_RETRIES);
+                AppLogger.info("Загружены " + batName + " и " + prmName
+                        + "; Попытка загрузки " + attempt + " из " + MAX_RETRIES);
 
                 // Конфигуратор базы может держать старый автообмен: ждём, а не отменяем этап.
                 String busy = waitWhileBusy(peripheralServer, peripheralServer, "загрузка ПБ");
@@ -1086,7 +1219,7 @@ public class ExchangeService {
                         transfer, logShare, logFileName);
                 RemoteExecutor.ExecutionResult execResult;
                 try {
-                    execResult = RemoteExecutor.execute(peripheralServer, "c:\\ae\\unload.bat");
+                    execResult = RemoteExecutor.execute(peripheralServer, batRemotePath(centralServer));
                 } catch (Exception e) {
                     if (guard != null) {
                         guard.stop();
@@ -1124,6 +1257,8 @@ public class ExchangeService {
                     if (logResult.isSuccess()) {
                         st.mark("лог скачан");
                         stageSuccess = true;
+                        deleteExchangeTempFile(centralServer, peripheralServer,
+                                peripheralServer.getDbSign().trim() + "0.zip");
                         return new ExchangeResult(true, "Загрузка на периферию завершена успешно");
                     } else {
                         AppLogger.warn("Попытка загрузки " + attempt + " завершилась ошибкой.");
@@ -1201,6 +1336,51 @@ public class ExchangeService {
      * \\server\share\path\to\database; имя хоста из UNC не используется,
      * подключение выполняется по IP из настроек сервера.
      */
+    private static String safeTempPart(String value) {
+        String text = value == null ? "" : value.trim();
+        if (text.isEmpty()) return "unknown";
+        return text.replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
+    /** Локальный Temp конкретной ПБ: <base>/Temp/<суффикс ЦБ>/<dbSign ПБ>. */
+    private static File exchangeTempDir(ServerInfo centralServer, ServerInfo peripheralServer) {
+        String suffix = safeTempPart(centralServer == null ? null : centralServer.getExchangeSuffix());
+        String sign = safeTempPart(peripheralServer == null ? null : peripheralServer.getDbSign());
+        File dir = new File(new File(AppPaths.temp().toFile(), suffix), sign);
+        if (!dir.exists() && !dir.mkdirs()) {
+            AppLogger.error("Не удалось создать каталог Temp: " + dir.getAbsolutePath());
+        }
+        return dir;
+    }
+
+    private static void deleteExchangeTempFile(ServerInfo centralServer, ServerInfo peripheralServer,
+            String fileName) {
+        File dir = exchangeTempDir(centralServer, peripheralServer);
+        File file = new File(dir, fileName);
+        if (file.isFile() && !file.delete()) {
+            AppLogger.warn("Не удалось удалить временный файл: " + file.getAbsolutePath());
+        }
+    }
+
+    /** Удаляет всю папку Temp конкретной ПБ (кнопка «Очистить»). */
+    public static void clearExchangeTemp(ServerInfo centralServer, ServerInfo peripheralServer) {
+        File dir = exchangeTempDir(centralServer, peripheralServer);
+        deleteRecursively(dir);
+        AppLogger.info("Каталог Temp ПБ «" + (peripheralServer == null ? "?" : peripheralServer.getName())
+                + "» очищен: " + dir.getAbsolutePath());
+    }
+
+    private static void deleteRecursively(File file) {
+        if (file == null || !file.exists()) return;
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) deleteRecursively(child);
+        }
+        if (!file.delete()) {
+            AppLogger.warn("Не удалось удалить: " + file.getAbsolutePath());
+        }
+    }
+
     private static String buildServerSmbPath(ServerInfo server, String folderName) {
         String networkPath = server.getNetworkPath();
         if (networkPath != null && !networkPath.isBlank()) {
@@ -1283,11 +1463,9 @@ public class ExchangeService {
         String sourcePath = null;
         String targetPath = null;
 
-        File tempDir = AppPaths.temp().toFile();
-        if (!tempDir.exists() && !tempDir.mkdirs()) {
-            AppLogger.error("Этап 1/5: не удалось создать временную папку: " + tempDir.getAbsolutePath());
-            return new CopyResult(0, false);
-        }
+        ServerInfo central = sourceServer.isCentral() ? sourceServer : targetServer;
+        ServerInfo peripheral = sourceServer.isCentral() ? targetServer : sourceServer;
+        File tempDir = exchangeTempDir(central, peripheral);
         String localTempFilePath = tempDir.getAbsolutePath() + File.separator + fileName;
         String stage = "подготовка путей";
         long sizeInBytes = 0;
@@ -1424,12 +1602,32 @@ public class ExchangeService {
     //  УТИЛИТЫ
     // ============================================================
 
-    private static String createUnloadBatContent(ServerInfo server) {
+    private static String exchangeSuffix(ServerInfo centralServer) {
+        return centralServer.getExchangeSuffix().trim();
+    }
+
+    private static String batFileName(ServerInfo centralServer) {
+        return "unload_" + exchangeSuffix(centralServer) + ".bat";
+    }
+
+    private static String prmFileName(ServerInfo centralServer) {
+        return "aeparams_" + exchangeSuffix(centralServer) + ".prm";
+    }
+
+    private static String batRemotePath(ServerInfo centralServer) {
+        return "c:\\ae\\" + batFileName(centralServer);
+    }
+
+    private static String prmRemotePath(ServerInfo centralServer) {
+        return "c:\\ae\\" + prmFileName(centralServer);
+    }
+
+    private static String createUnloadBatContent(ServerInfo server, ServerInfo centralServer) {
         return "@echo off\r\n" +
                 "chcp 1251 > nul\r\n" + // <-- Меняем кодовую страницу консоли на ANSI (Cp1251)
                 "\"" + server.getProgram1CPath() + "\" config " +
                 "/d\"" + server.getDatabasePath() + "\" /nAe /pAe " +
-                "/@c:\\ae\\aeparams.prm\r\n";
+                "/@" + prmRemotePath(centralServer) + "\r\n";
     }
 
     private static String createUnloadPrmContent(String logFileName, String writeToString) {
@@ -1439,11 +1637,11 @@ public class ExchangeService {
                 "SharedMode=1\r\nWriteTo=" + writeToString + "\r\n";
     }
 
-    private static String createPeripheryLoadBatContent(ServerInfo server) {
+    private static String createPeripheryLoadBatContent(ServerInfo server, ServerInfo centralServer) {
         return "@echo off\r\n" +
                 "\"" + server.getProgram1CPath() + "\" config " +
                 "/d\"" + server.getDatabasePath() + "\" /nAe /pAe " +
-                "/@c:\\ae\\aeparams.prm\r\n";
+                "/@" + prmRemotePath(centralServer) + "\r\n";
     }
 
     private static String createPeripheryLoadPrmContent(String logFileName, String readFrom) {
@@ -1460,11 +1658,11 @@ public class ExchangeService {
                 "SharedMode=1\r\nReadFrom=" + readFrom + "\r\n";
     }
 
-    private static String generateLogFileName(String fromDbSign, String toDbSign) {
+    private static String generateLogFileName(ServerInfo centralServer, String fromDbSign, String toDbSign) {
         String ts = new SimpleDateFormat("yyMMdd_HHmmss").format(new Date());
         String from = (fromDbSign == null) ? "" : fromDbSign.trim();
         String to = (toDbSign == null) ? "" : toDbSign.trim().replace(",", "_");
-        return ts + "-" + from + "-" + to + ".txt";
+        return exchangeSuffix(centralServer) + "_" + ts + "-" + from + "-" + to + ".txt";
     }
 
     private static boolean isBlank(String s) {
