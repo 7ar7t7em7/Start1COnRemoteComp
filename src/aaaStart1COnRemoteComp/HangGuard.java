@@ -144,6 +144,74 @@ public final class HangGuard {
         }
     }
 
+    /** Останавливает наблюдение без отметки о зависании (ручной «Стоп»). */
+    public void abortForStop() {
+        aborted = true;
+        message = "Операция остановлена пользователем";
+        finished = true;
+        if (thread != null) {
+            thread.interrupt();
+        }
+    }
+
+    /**
+     * Принудительно завершает конфигураторы указанной базы и ждёт, пока они исчезнут.
+     * Не блокирует ПБ и не пишет problems.log — это ручная остановка.
+     */
+    public static boolean stopConfigurators(ServerInfo processHost, ServerInfo subject, long timeoutMs) {
+        if (!isMonitored(subject) || processHost == null) {
+            return true;
+        }
+        String image = imageName(processHost);
+        String basePath = normalizePath(processHost.getDatabasePath());
+        if (image == null || basePath.isEmpty()) {
+            return true;
+        }
+        WmiBatRunner wmi = new WmiBatRunner(processHost.getIp(), processHost.getSmbUser(),
+                processHost.getSmbPassword(), 20);
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        boolean logged = false;
+        while (true) {
+            try {
+                List<WmiBatRunner.ProcessEntry> processes = wmi.listProcesses(image);
+                boolean found = false;
+                for (WmiBatRunner.ProcessEntry entry : processes) {
+                    if (!isOurs(entry.commandLine, basePath)) continue;
+                    found = true;
+                    if (!logged) {
+                        logged = true;
+                        AppLogger.info("Стоп ПБ: завершаю конфигуратор PID " + entry.pid
+                                + " на " + processHost.getName() + ".");
+                    }
+                    try {
+                        wmi.terminateProcess(entry.pid);
+                    } catch (Exception e) {
+                        AppLogger.warn("Стоп ПБ: не удалось завершить PID " + entry.pid
+                                + ": " + e.getMessage());
+                    }
+                }
+                if (!found) {
+                    return true;
+                }
+            } catch (Exception e) {
+                AppLogger.warn("Стоп ПБ: не удалось получить список процессов 1С: "
+                        + e.getMessage());
+                return false;
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                AppLogger.error("Стоп ПБ: конфигуратор не завершился за "
+                        + (timeoutMs / 1000) + " с.");
+                return false;
+            }
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+    }
+
     /** Останавливает наблюдение (операция завершилась). */
     public void stop() {
         finished = true;

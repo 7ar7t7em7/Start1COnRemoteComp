@@ -194,6 +194,18 @@ public final class ExchangeStateStore {
         return STATES.get(server.getId());
     }
 
+    /** Отмечает выполняющуюся операцию как прерванную пользователем (строку этапа сохраняем). */
+    public static synchronized void interrupt(ServerInfo server, String message) {
+        if (server == null || server.isCentral()) return;
+        server.ensureId();
+        ExchangeState state = STATES.get(server.getId());
+        if (state == null || state.getStatus() != ExchangeStatus.RUNNING) return;
+        state.setStatus(ExchangeStatus.INTERRUPTED);
+        state.setFinishedAt(now());
+        state.setMessage(message == null ? "Остановлено пользователем" : message);
+        persistAndNotify();
+    }
+
     /** Очищает сохранённое состояние обмена ПБ (пункт «Очистить» в колонке этапа). */
     public static synchronized boolean clear(ServerInfo server) {
         if (server == null || server.isCentral()) return false;

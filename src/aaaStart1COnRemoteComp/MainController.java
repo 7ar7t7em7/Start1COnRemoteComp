@@ -336,12 +336,18 @@ public class MainController {
                 refreshTreeSafely();
             });
 
-            // Безопасная остановка автообмена сразу для всех ПБ
-            MenuItem stopAutoExchangeItem = new MenuItem("Остановить автообмен (все ПБ)");
+            // Ручная остановка всех действий с одной ПБ
+            MenuItem stopItem = new MenuItem("Стоп");
+            stopItem.setOnAction(e -> {
+                ServerInfo s = row.getItem();
+                if (s != null) onStopPeripheral(s);
+            });
+
+            // Полная остановка операций центральной базы
+            MenuItem stopAutoExchangeItem = new MenuItem("Остановить все операции ЦБ");
             stopAutoExchangeItem.setOnAction(e -> {
-                if (autoExchange == null) return;
-                autoExchange.disableAll();
-                refreshTreeSafely();
+                ServerInfo s = row.getItem();
+                if (s != null) onStopCentral(s);
             });
 
             // Снятие блокировки после зависания 1С (только вручную)
@@ -365,7 +371,7 @@ public class MainController {
                 if (s != null) onPingServer(s);
             });
 
-            ContextMenu menu = new ContextMenu(unloadItem, loadItem, autoExchangeItem,
+            ContextMenu menu = new ContextMenu(unloadItem, loadItem, autoExchangeItem, stopItem,
                     stopAutoExchangeItem, unblockItem, new SeparatorMenuItem(), pingItem, editItem);
             row.setContextMenu(menu);
 
@@ -378,8 +384,8 @@ public class MainController {
                 autoExchangeItem.setVisible(periphery);
                 autoExchangeItem.setSelected(periphery
                         && autoExchange != null && autoExchange.isEnabled(current));
-                stopAutoExchangeItem.setVisible(current != null && current.isCentral()
-                        && autoExchange != null && autoExchange.hasEnabled());
+                stopItem.setVisible(periphery);
+                stopAutoExchangeItem.setVisible(current != null && current.isCentral());
                 unblockItem.setVisible(periphery && BlockedServers.isBlocked(current));
             });
             menu.setOnHidden(e -> {
@@ -396,14 +402,14 @@ public class MainController {
                     unloadItem.setText(s.isCentral() ? "Выгрузить из центра" : "Выгрузить из периферии");
                     loadItem.setText(s.isCentral() ? "Загрузить в периферию" : "Загрузить в центр");
 
-                    // "Автообмен" — только для периферии, с текущим состоянием галочки
+                    // "Автообмен" и "Стоп" — только для периферии
                     autoExchangeItem.setVisible(!s.isCentral());
                     autoExchangeItem.setSelected(!s.isCentral()
                             && autoExchange != null && autoExchange.isEnabled(s));
+                    stopItem.setVisible(!s.isCentral());
 
-                    // Остановить автообмен можно с центральной строки, если что-то включено
-                    stopAutoExchangeItem.setVisible(s.isCentral()
-                            && autoExchange != null && autoExchange.hasEnabled());
+                    // Остановить операции можно с центральной строки
+                    stopAutoExchangeItem.setVisible(s.isCentral());
                     
                     row.setContextMenu(menu);
                 }
@@ -843,6 +849,111 @@ public class MainController {
         alert.setHeaderText(null);
         alert.setContentText(message);
         alert.showAndWait();
+    }
+
+    private void showInformation(String message) {
+        Alert alert = new Alert(Alert.AlertType.INFORMATION);
+        alert.setTitle("Готово");
+        alert.setHeaderText(null);
+        alert.setContentText(message);
+        alert.showAndWait();
+    }
+
+    private void onStopPeripheral(ServerInfo peripheral) {
+        if (peripheral == null || peripheral.isCentral()) return;
+        ServerInfo central = findCentralFor(peripheral);
+        if (central == null) {
+            showWarning("Не найдена центральная база для " + peripheral.getName());
+            return;
+        }
+        Alert confirm = new Alert(Alert.AlertType.CONFIRMATION);
+        confirm.setTitle("Остановить ПБ");
+        confirm.setHeaderText(null);
+        confirm.setContentText("Остановить все действия с ПБ «" + peripheral.getName() + "»?\n\n"
+                + "Текущий обмен будет прерван, конфигуратор 1С завершён, "
+                + "отложенные попытки удалены, Temp очищен, блокировка снята.");
+        java.util.Optional<ButtonType> answer = confirm.showAndWait();
+        if (answer.isEmpty() || answer.get() != ButtonType.OK) return;
+
+        if (autoExchange != null) {
+            autoExchange.setEnabled(peripheral, false);
+        }
+        Task<Boolean> stopTask = new Task<>() {
+            @Override
+            protected Boolean call() {
+                return ExchangeService.stopPeripheral(central, peripheral);
+            }
+        };
+        stopTask.setOnSucceeded(e -> {
+            refreshTreeSafely();
+            if (Boolean.TRUE.equals(stopTask.getValue())) {
+                showInformation("ПБ «" + peripheral.getName() + "» остановлена.");
+            } else {
+                showWarning("Не удалось подтвердить завершение конфигуратора 1С для ПБ «"
+                        + peripheral.getName() + "». Проверьте журнал.");
+            }
+        });
+        stopTask.setOnFailed(e -> {
+            Throwable ex = stopTask.getException();
+            AppLogger.error("Ошибка остановки ПБ «" + peripheral.getName() + "»: "
+                    + (ex == null ? "неизвестно" : ex.getMessage()));
+            showWarning("Ошибка остановки ПБ: "
+                    + (ex == null ? "неизвестно" : ex.getMessage()));
+        });
+        Thread thread = new Thread(stopTask, "Stop-" + peripheral.getName());
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private void onStopCentral(ServerInfo central) {
+        if (central == null || !central.isCentral()) return;
+        List<ServerInfo> children = findChildren(central);
+        if (children.isEmpty()) {
+            showWarning("У сервера \"" + central.getName() + "\" нет подчинённых баз.");
+            return;
+        }
+        Alert confirm = new Alert(Alert.AlertType.CONFIRMATION);
+        confirm.setTitle("Остановить операции ЦБ");
+        confirm.setHeaderText(null);
+        confirm.setContentText("Остановить все операции для ЦБ «" + central.getName()
+                + "»?\n\nБудут остановлены активные и отложенные обмены всех её ПБ.");
+        java.util.Optional<ButtonType> answer = confirm.showAndWait();
+        if (answer.isEmpty() || answer.get() != ButtonType.OK) return;
+
+        if (autoExchange != null) {
+            for (ServerInfo child : children) {
+                autoExchange.setEnabled(child, false);
+            }
+        }
+        Task<Boolean> stopTask = new Task<>() {
+            @Override
+            protected Boolean call() {
+                boolean all = true;
+                for (ServerInfo child : children) {
+                    all &= ExchangeService.stopPeripheral(central, child);
+                }
+                return all;
+            }
+        };
+        stopTask.setOnSucceeded(e -> {
+            refreshTreeSafely();
+            if (Boolean.TRUE.equals(stopTask.getValue())) {
+                showInformation("Операции ЦБ «" + central.getName() + "» остановлены.");
+            } else {
+                showWarning("Не для всех ПБ ЦБ «" + central.getName()
+                        + "» подтверждено завершение 1С. Проверьте журнал.");
+            }
+        });
+        stopTask.setOnFailed(e -> {
+            Throwable ex = stopTask.getException();
+            AppLogger.error("Ошибка остановки операций ЦБ «" + central.getName() + "»: "
+                    + (ex == null ? "неизвестно" : ex.getMessage()));
+            showWarning("Ошибка остановки операций ЦБ: "
+                    + (ex == null ? "неизвестно" : ex.getMessage()));
+        });
+        Thread thread = new Thread(stopTask, "StopCentral-" + central.getName());
+        thread.setDaemon(true);
+        thread.start();
     }
 
     private Stage getStage() {

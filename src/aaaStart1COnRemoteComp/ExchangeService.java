@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
@@ -74,6 +75,126 @@ public class ExchangeService {
     private static String normalizeKey(String value) {
         if (value == null) return "";
         return value.trim().toLowerCase(Locale.ROOT).replace('/', '\\');
+    }
+
+    /** Контекст ручной остановки операции (по одной операции на ЦБ). */
+    private static final class StopContext {
+        final Set<String> targetIds;
+        final Thread thread;
+        final Set<String> stopped = ConcurrentHashMap.newKeySet();
+        volatile String currentTargetId;
+        volatile ServerInfo currentProcessHost;
+        volatile HangGuard currentGuard;
+
+        StopContext(Set<String> targetIds, Thread thread) {
+            this.targetIds = targetIds;
+            this.thread = thread;
+        }
+    }
+
+    private static final Map<String, StopContext> STOP_CONTEXTS = new ConcurrentHashMap<>();
+    private static final ThreadLocal<StopContext> CURRENT_STOP = new ThreadLocal<>();
+
+    private static StopContext beginStop(ServerInfo centralServer, List<ServerInfo> targets) {
+        Set<String> ids = ConcurrentHashMap.newKeySet();
+        if (targets != null) {
+            for (ServerInfo target : targets) {
+                if (target == null || target.isCentral()) continue;
+                target.ensureId();
+                if (target.getId() != null) ids.add(target.getId());
+            }
+        }
+        StopContext ctx = new StopContext(ids, Thread.currentThread());
+        for (String id : ids) {
+            STOP_CONTEXTS.put(id, ctx);
+        }
+        CURRENT_STOP.set(ctx);
+        return ctx;
+    }
+
+    private static void endStop(StopContext ctx) {
+        if (ctx == null) return;
+        for (String id : ctx.targetIds) {
+            STOP_CONTEXTS.remove(id, ctx);
+        }
+        if (CURRENT_STOP.get() == ctx) {
+            CURRENT_STOP.remove();
+        }
+    }
+
+    private static void setStopTarget(ServerInfo peripheral, ServerInfo processHost) {
+        StopContext ctx = CURRENT_STOP.get();
+        if (ctx == null) return;
+        ctx.currentTargetId = peripheral == null ? null : peripheral.getId();
+        ctx.currentProcessHost = processHost;
+        ctx.currentGuard = null;
+    }
+
+    private static void setStopGuard(HangGuard guard) {
+        StopContext ctx = CURRENT_STOP.get();
+        if (ctx != null) ctx.currentGuard = guard;
+    }
+
+    private static boolean isStopRequested(ServerInfo peripheral) {
+        StopContext ctx = CURRENT_STOP.get();
+        return ctx != null && peripheral != null && peripheral.getId() != null
+                && ctx.stopped.contains(peripheral.getId());
+    }
+
+    private static StopContext requestStop(ServerInfo peripheral) {
+        if (peripheral == null) return null;
+        peripheral.ensureId();
+        StopContext ctx = STOP_CONTEXTS.get(peripheral.getId());
+        if (ctx == null) return null;
+        ctx.stopped.add(peripheral.getId());
+        boolean current = peripheral.getId().equals(ctx.currentTargetId);
+        boolean all = !ctx.targetIds.isEmpty() && ctx.stopped.containsAll(ctx.targetIds);
+        if (ctx.targetIds.size() == 1 || current || all) {
+            HangGuard guard = ctx.currentGuard;
+            if (guard != null) guard.abortForStop();
+        }
+        if (ctx.targetIds.size() == 1 || all) {
+            ctx.thread.interrupt();
+        }
+        return ctx;
+    }
+
+    /**
+     * Ручной «Стоп» для ПБ: снимает автообмен (вызывающий код), прекращает
+     * текущую операцию, принудительно завершает 1С, ждёт её завершения,
+     * очищает Temp и снимает блокировку. Строка последнего этапа сохраняется.
+     */
+    public static boolean stopPeripheral(ServerInfo centralServer, ServerInfo peripheralServer) {
+        if (peripheralServer == null) return true;
+        StopContext ctx = requestStop(peripheralServer);
+        boolean killed = true;
+        if (ctx != null) {
+            boolean current = peripheralServer.getId() != null
+                    && peripheralServer.getId().equals(ctx.currentTargetId);
+            boolean all = !ctx.targetIds.isEmpty() && ctx.stopped.containsAll(ctx.targetIds);
+            if (ctx.targetIds.size() == 1 || current || all) {
+                ServerInfo host = ctx.currentProcessHost;
+                if (host != null) {
+                    killed = HangGuard.stopConfigurators(host, peripheralServer, 30_000L);
+                }
+                if (ctx.targetIds.size() == 1 || all) {
+                    try {
+                        ctx.thread.join(30_000L);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }
+        } else {
+            // Операции приложения нет, но конфигуратор ПБ мог быть запущен вручную.
+            killed = HangGuard.stopConfigurators(peripheralServer, peripheralServer, 30_000L);
+        }
+        if (centralServer != null) {
+            clearExchangeTemp(centralServer, peripheralServer);
+        }
+        BlockedServers.unblock(peripheralServer);
+        ExchangeStateStore.interrupt(peripheralServer, "Остановлено пользователем");
+        return killed;
     }
 
     private static ExchangeLocks acquireLocks(ServerInfo centralServer, List<ServerInfo> peripherals) {
@@ -190,18 +311,32 @@ public class ExchangeService {
             return busyError(centralServer);
         }
         try {
-            markActive(peripheralServer);
-            ExchangeResult step1 = unloadFromCentralLocked(centralServer, List.of(peripheralServer), true);
-            if (!step1.isSuccess()) {
-                return step1;
-            }
+            StopContext stopCtx = beginStop(centralServer, List.of(peripheralServer));
             try {
-                Thread.sleep(2000);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return new ExchangeResult(false, "Полный обмен прерван.");
+                markActive(peripheralServer);
+                ExchangeResult step1 = unloadFromCentralLocked(centralServer, List.of(peripheralServer), true);
+                if (!step1.isSuccess()) {
+                    return step1;
+                }
+                if (isStopRequested(peripheralServer)) {
+                    return new ExchangeResult(false, "Операция остановлена пользователем.");
+                }
+                try {
+                    Thread.sleep(2000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    if (isStopRequested(peripheralServer)) {
+                        return new ExchangeResult(false, "Операция остановлена пользователем.");
+                    }
+                    return new ExchangeResult(false, "Полный обмен прерван.");
+                }
+                if (isStopRequested(peripheralServer)) {
+                    return new ExchangeResult(false, "Операция остановлена пользователем.");
+                }
+                return unloadFromPeripheryLocked(peripheralServer, centralServer, true);
+            } finally {
+                endStop(stopCtx);
             }
-            return unloadFromPeripheryLocked(peripheralServer, centralServer, true);
         } finally {
             clearActive(peripheralServer);
             locks.close();
@@ -221,8 +356,13 @@ public class ExchangeService {
             return busyError(centralServer);
         }
         try {
-            markActive(targets);
-            return unloadFromCentralLocked(centralServer, targets, true);
+            StopContext stopCtx = beginStop(centralServer, targets);
+            try {
+                markActive(targets);
+                return unloadFromCentralLocked(centralServer, targets, true);
+            } finally {
+                endStop(stopCtx);
+            }
         } finally {
             clearActive(targets);
             locks.close();
@@ -239,8 +379,13 @@ public class ExchangeService {
             return busyError(centralServer);
         }
         try {
-            markActive(targets);
-            return unloadFromCentralLocked(centralServer, targets, false);
+            StopContext stopCtx = beginStop(centralServer, targets);
+            try {
+                markActive(targets);
+                return unloadFromCentralLocked(centralServer, targets, false);
+            } finally {
+                endStop(stopCtx);
+            }
         } finally {
             clearActive(targets);
             locks.close();
@@ -249,6 +394,10 @@ public class ExchangeService {
 
     private static ExchangeResult unloadFromCentralLocked(ServerInfo centralServer, List<ServerInfo> targets,
             boolean loadToPeripherals) {
+        setStopTarget(targets.size() == 1 ? targets.get(0) : null, centralServer);
+        if (targets.size() == 1 && isStopRequested(targets.get(0))) {
+            return new ExchangeResult(false, "Операция остановлена пользователем.");
+        }
         String mainOpId = "UC-" + (System.currentTimeMillis() % 100000);
         AppLogger.pushOperationId(mainOpId);
         AppLogger.setContextDbSign(centralServer.getDbSign() != null ? centralServer.getDbSign().trim() : "");
@@ -348,6 +497,7 @@ public class ExchangeService {
 
                 HangGuard guard = HangGuard.start(centralServer, subject, "выгрузка ЦБ",
                         transfer, logShare, logFileName);
+                setStopGuard(guard);
                 RemoteExecutor.ExecutionResult execResult;
                 try {
                     execResult = RemoteExecutor.execute(centralServer, batRemotePath(centralServer));
@@ -481,8 +631,13 @@ public class ExchangeService {
             return busyError(centralServer);
         }
         try {
-            markActive(peripheralServer);
-            return unloadFromPeripheryLocked(peripheralServer, centralServer, true);
+            StopContext stopCtx = beginStop(centralServer, List.of(peripheralServer));
+            try {
+                markActive(peripheralServer);
+                return unloadFromPeripheryLocked(peripheralServer, centralServer, true);
+            } finally {
+                endStop(stopCtx);
+            }
         } finally {
             clearActive(peripheralServer);
             locks.close();
@@ -499,8 +654,13 @@ public class ExchangeService {
             return busyError(centralServer);
         }
         try {
-            markActive(peripheralServer);
-            return unloadFromPeripheryLocked(peripheralServer, centralServer, false);
+            StopContext stopCtx = beginStop(centralServer, List.of(peripheralServer));
+            try {
+                markActive(peripheralServer);
+                return unloadFromPeripheryLocked(peripheralServer, centralServer, false);
+            } finally {
+                endStop(stopCtx);
+            }
         } finally {
             clearActive(peripheralServer);
             locks.close();
@@ -517,18 +677,23 @@ public class ExchangeService {
             return busyError(centralServer);
         }
         try {
-            markActive(peripheralServer);
-            StageTimer.resetRegistry();
-            String fileName = peripheralServer.getDbSign().trim() + "1.zip";
-            long size = ensureFileInFolder(centralServer, peripheralServer, centralServer, "PC", fileName);
-            if (size <= 0) {
-                return new ExchangeResult(false, "Файл " + fileName
-                        + " не найден ни в PC центральной базы, ни в папке Temp.");
+            StopContext stopCtx = beginStop(centralServer, List.of(peripheralServer));
+            try {
+                markActive(peripheralServer);
+                StageTimer.resetRegistry();
+                String fileName = peripheralServer.getDbSign().trim() + "1.zip";
+                long size = ensureFileInFolder(centralServer, peripheralServer, centralServer, "PC", fileName);
+                if (size <= 0) {
+                    return new ExchangeResult(false, "Файл " + fileName
+                            + " не найден ни в PC центральной базы, ни в папке Temp.");
+                }
+                String opId = "LC-" + (System.currentTimeMillis() % 100000);
+                ExchangeResult result = loadToCenter(centralServer, peripheralServer, opId, size);
+                StageTimer.reportAll("Загрузка в центр из " + peripheralServer.getName(), result.isSuccess());
+                return result;
+            } finally {
+                endStop(stopCtx);
             }
-            String opId = "LC-" + (System.currentTimeMillis() % 100000);
-            ExchangeResult result = loadToCenter(centralServer, peripheralServer, opId, size);
-            StageTimer.reportAll("Загрузка в центр из " + peripheralServer.getName(), result.isSuccess());
-            return result;
         } finally {
             clearActive(peripheralServer);
             locks.close();
@@ -545,18 +710,23 @@ public class ExchangeService {
             return busyError(centralServer);
         }
         try {
-            markActive(peripheralServer);
-            StageTimer.resetRegistry();
-            String fileName = peripheralServer.getDbSign().trim() + "0.zip";
-            long size = ensureFileInFolder(centralServer, peripheralServer, peripheralServer, "CP", fileName);
-            if (size <= 0) {
-                return new ExchangeResult(false, "Файл " + fileName
-                        + " не найден ни в CP периферийной базы, ни в папке Temp.");
+            StopContext stopCtx = beginStop(centralServer, List.of(peripheralServer));
+            try {
+                markActive(peripheralServer);
+                StageTimer.resetRegistry();
+                String fileName = peripheralServer.getDbSign().trim() + "0.zip";
+                long size = ensureFileInFolder(centralServer, peripheralServer, peripheralServer, "CP", fileName);
+                if (size <= 0) {
+                    return new ExchangeResult(false, "Файл " + fileName
+                            + " не найден ни в CP периферийной базы, ни в папке Temp.");
+                }
+                String opId = "LP-" + (System.currentTimeMillis() % 100000);
+                ExchangeResult result = loadToPeriphery(peripheralServer, centralServer, opId, size);
+                StageTimer.reportAll("Загрузка в " + peripheralServer.getName(), result.isSuccess());
+                return result;
+            } finally {
+                endStop(stopCtx);
             }
-            String opId = "LP-" + (System.currentTimeMillis() % 100000);
-            ExchangeResult result = loadToPeriphery(peripheralServer, centralServer, opId, size);
-            StageTimer.reportAll("Загрузка в " + peripheralServer.getName(), result.isSuccess());
-            return result;
         } finally {
             clearActive(peripheralServer);
             locks.close();
@@ -573,10 +743,17 @@ public class ExchangeService {
             return busyError(centralServer);
         }
         try {
-            markActive(targets);
-            StageTimer.resetRegistry();
-            boolean allSuccess = true;
+            StopContext stopCtx = beginStop(centralServer, targets);
+            try {
+                markActive(targets);
+                StageTimer.resetRegistry();
+                boolean allSuccess = true;
             for (ServerInfo target : targets) {
+                if (isStopRequested(target)) {
+                    ExchangeStateStore.interrupt(target, "Остановлено пользователем");
+                    continue;
+                }
+                setStopTarget(target, target);
                 String fileName = target.getDbSign().trim() + "0.zip";
                 long size = ensureFileInFolder(centralServer, target, target, "CP", fileName);
                 if (size <= 0) {
@@ -589,10 +766,13 @@ public class ExchangeService {
                 ExchangeResult result = loadToPeriphery(target, centralServer, opId, size);
                 if (!result.isSuccess()) allSuccess = false;
             }
-            StageTimer.reportAll("Загрузка в периферию", allSuccess);
-            return new ExchangeResult(allSuccess, allSuccess
-                    ? "Загрузка в периферию завершена"
-                    : "Не все ПБ удалось загрузить");
+                StageTimer.reportAll("Загрузка в периферию", allSuccess);
+                return new ExchangeResult(allSuccess, allSuccess
+                        ? "Загрузка в периферию завершена"
+                        : "Не все ПБ удалось загрузить");
+            } finally {
+                endStop(stopCtx);
+            }
         } finally {
             clearActive(targets);
             locks.close();
@@ -633,6 +813,10 @@ public class ExchangeService {
 
     private static ExchangeResult unloadFromPeripheryLocked(ServerInfo peripheralServer,
             ServerInfo centralServer, boolean loadToCenter) {
+        setStopTarget(peripheralServer, peripheralServer);
+        if (isStopRequested(peripheralServer)) {
+            return new ExchangeResult(false, "Операция остановлена пользователем.");
+        }
         String mainOpId = "UP-" + (System.currentTimeMillis() % 100000);
         AppLogger.pushOperationId(mainOpId);
         AppLogger.setContextDbSign(peripheralServer.getDbSign() != null ? peripheralServer.getDbSign().trim() : "");
@@ -711,6 +895,7 @@ public class ExchangeService {
 
                 HangGuard guard = HangGuard.start(peripheralServer, peripheralServer, "выгрузка ПБ",
                         transfer, logShare, logFileName);
+                setStopGuard(guard);
                 RemoteExecutor.ExecutionResult execResult;
                 try {
                     execResult = RemoteExecutor.execute(peripheralServer, batRemotePath(centralServer));
@@ -872,6 +1057,10 @@ public class ExchangeService {
 
     private static ExchangeResult loadToCenter(ServerInfo centralServer, ServerInfo peripheralServer,
             String operationId, long fileSizeBytes) {
+        setStopTarget(peripheralServer, centralServer);
+        if (isStopRequested(peripheralServer)) {
+            return new ExchangeResult(false, "Операция остановлена пользователем.");
+        }
         String subOpId = "DC-" + (System.currentTimeMillis() % 1000);
         AppLogger.pushOperationId(subOpId);
 
@@ -932,6 +1121,7 @@ public class ExchangeService {
 
                 HangGuard guard = HangGuard.start(centralServer, peripheralServer, "загрузка ЦБ",
                         transfer, logShare, logFileName);
+                setStopGuard(guard);
                 RemoteExecutor.ExecutionResult execResult;
                 try {
                     execResult = RemoteExecutor.execute(centralServer, batRemotePath(centralServer));
@@ -1046,6 +1236,11 @@ public class ExchangeService {
         }
 
         for (ServerInfo peripheral : targets) {
+            if (isStopRequested(peripheral)) {
+                ExchangeStateStore.interrupt(peripheral, "Остановлено пользователем");
+                continue;
+            }
+            setStopTarget(peripheral, peripheral);
             if (load) {
                 ExchangeStateStore.begin(peripheral, ExchangeStage.LOAD_TO_PERIPHERY, operationId);
             }
@@ -1157,6 +1352,10 @@ public class ExchangeService {
 
     private static ExchangeResult loadToPeriphery(ServerInfo peripheralServer, ServerInfo centralServer,
             String operationId, long fileSizeBytes) {
+        setStopTarget(peripheralServer, peripheralServer);
+        if (isStopRequested(peripheralServer)) {
+            return new ExchangeResult(false, "Операция остановлена пользователем.");
+        }
         String subOpId = "DP-" + (System.currentTimeMillis() % 1000);
         AppLogger.pushOperationId(subOpId);
 
@@ -1217,6 +1416,7 @@ public class ExchangeService {
 
                 HangGuard guard = HangGuard.start(peripheralServer, peripheralServer, "загрузка ПБ",
                         transfer, logShare, logFileName);
+                setStopGuard(guard);
                 RemoteExecutor.ExecutionResult execResult;
                 try {
                     execResult = RemoteExecutor.execute(peripheralServer, batRemotePath(centralServer));

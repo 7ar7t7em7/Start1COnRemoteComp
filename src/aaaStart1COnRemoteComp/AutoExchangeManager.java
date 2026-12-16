@@ -243,6 +243,9 @@ public class AutoExchangeManager {
     /** Полный обмен одной ПБ: те же четыре этапа, что и ручной «Полный обмен». */
     private void runFullExchange(ServerInfo peripheral) {
         String id = peripheral.getId();
+        if (!enabledIds.contains(id)) {
+            return;
+        }
         if (BlockedServers.isBlocked(peripheral)) {
             AppLogger.warn("АВТООБМЕН: ПБ «" + peripheral.getName()
                     + "» заблокирована: " + BlockedServers.reason(peripheral));
@@ -260,6 +263,9 @@ public class AutoExchangeManager {
             scheduleFailure(peripheral, "ПБ недоступна по Ping", null);
             return;
         }
+        if (!enabledIds.contains(id)) {
+            return;
+        }
 
         // Страховка от частого повтора, если выполнение прервётся исключением.
         retryAt.put(id, System.currentTimeMillis() + QUICK_RETRY_MS);
@@ -268,6 +274,12 @@ public class AutoExchangeManager {
         long exchangeStarted = System.currentTimeMillis();
         try {
             ExchangeService.ExchangeResult result = ExchangeService.fullExchange(peripheral, central);
+            if (!enabledIds.contains(id)) {
+                // Пока шёл обмен, автообмен ПБ выключили (в т.ч. ручной «Стоп»).
+                retryAt.remove(id);
+                quickRetries.remove(id);
+                return;
+            }
             if (!result.isSuccess()) {
                 if (isBusyMessage(result.getMessage())) {
                     // ЦБ занята ручным обменом: это не ошибка ПБ, счётчик не увеличиваем.
