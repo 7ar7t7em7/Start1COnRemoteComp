@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 
 /**
  * Выполняет обмен данными между центральными и периферийными серверами 1С.
@@ -671,13 +672,17 @@ public class ExchangeService {
                 markActive(peripheralServer);
                 StageTimer.resetRegistry();
                 String fileName = peripheralServer.getDbSign().trim() + "1.zip";
-                long size = ensureFileInFolder(centralServer, peripheralServer, centralServer, "PC", fileName);
-                if (size <= 0) {
-                    return new ExchangeResult(false, "Файл " + fileName
-                            + " не найден ни в PC центральной базы, ни в папке Temp.");
-                }
                 String opId = "LC-" + (System.currentTimeMillis() % 100000);
-                ExchangeResult result = loadToCenter(centralServer, peripheralServer, opId, size);
+                ExchangeResult result = runLoadStage(peripheralServer, ExchangeStage.LOAD_TO_CENTER,
+                        opId, () -> {
+                            long size = ensureFileInFolder(centralServer, peripheralServer,
+                                    centralServer, "PC", fileName);
+                            if (size <= 0) {
+                                return new ExchangeResult(false, "Файл " + fileName
+                                        + " не найден ни в PC центральной базы, ни в папке Temp.");
+                            }
+                            return loadToCenter(centralServer, peripheralServer, opId, size);
+                        });
                 StageTimer.reportAll("Загрузка в центр из " + peripheralServer.getName(), result.isSuccess());
                 return result;
             } finally {
@@ -704,13 +709,17 @@ public class ExchangeService {
                 markActive(peripheralServer);
                 StageTimer.resetRegistry();
                 String fileName = peripheralServer.getDbSign().trim() + "0.zip";
-                long size = ensureFileInFolder(centralServer, peripheralServer, peripheralServer, "CP", fileName);
-                if (size <= 0) {
-                    return new ExchangeResult(false, "Файл " + fileName
-                            + " не найден ни в CP периферийной базы, ни в папке Temp.");
-                }
                 String opId = "LP-" + (System.currentTimeMillis() % 100000);
-                ExchangeResult result = loadToPeriphery(peripheralServer, centralServer, opId, size);
+                ExchangeResult result = runLoadStage(peripheralServer, ExchangeStage.LOAD_TO_PERIPHERY,
+                        opId, () -> {
+                            long size = ensureFileInFolder(centralServer, peripheralServer,
+                                    peripheralServer, "CP", fileName);
+                            if (size <= 0) {
+                                return new ExchangeResult(false, "Файл " + fileName
+                                        + " не найден ни в CP периферийной базы, ни в папке Temp.");
+                            }
+                            return loadToPeriphery(peripheralServer, centralServer, opId, size);
+                        });
                 StageTimer.reportAll("Загрузка в " + peripheralServer.getName(), result.isSuccess());
                 return result;
             } finally {
@@ -744,15 +753,17 @@ public class ExchangeService {
                 }
                 setStopTarget(target, target);
                 String fileName = target.getDbSign().trim() + "0.zip";
-                long size = ensureFileInFolder(centralServer, target, target, "CP", fileName);
-                if (size <= 0) {
-                    AppLogger.error("Загрузка в " + target.getName() + ": файл " + fileName
-                            + " не найден ни в CP, ни в Temp.");
-                    allSuccess = false;
-                    continue;
-                }
                 String opId = "LP-" + (System.currentTimeMillis() % 100000);
-                ExchangeResult result = loadToPeriphery(target, centralServer, opId, size);
+                ExchangeResult result = runLoadStage(target, ExchangeStage.LOAD_TO_PERIPHERY, opId, () -> {
+                    long size = ensureFileInFolder(centralServer, target, target, "CP", fileName);
+                    if (size <= 0) {
+                        AppLogger.error("Загрузка в " + target.getName() + ": файл " + fileName
+                                + " не найден ни в CP, ни в Temp.");
+                        return new ExchangeResult(false, "Файл " + fileName
+                                + " не найден ни в CP, ни в Temp.");
+                    }
+                    return loadToPeriphery(target, centralServer, opId, size);
+                });
                 if (!result.isSuccess()) allSuccess = false;
             }
                 StageTimer.reportAll("Загрузка в периферию", allSuccess);
@@ -765,6 +776,25 @@ public class ExchangeService {
         } finally {
             clearActive(targets);
             locks.close();
+        }
+    }
+
+    /**
+     * Отражает отдельную ручную загрузку в колонке «Последний этап».
+     * В полном обмене состояние этого этапа ведёт вызывающий код.
+     */
+    private static ExchangeResult runLoadStage(ServerInfo peripheralServer, ExchangeStage stage,
+            String operationId, Supplier<ExchangeResult> action) {
+        ExchangeStateStore.begin(peripheralServer, stage, operationId);
+        try {
+            ExchangeResult result = action.get();
+            ExchangeStateStore.finish(peripheralServer,
+                    result.isSuccess() ? ExchangeStatus.SUCCESS : ExchangeStatus.FAILED,
+                    result.getMessage(), 0, operationId);
+            return result;
+        } finally {
+            ExchangeStateStore.failIfRunning(peripheralServer,
+                    stage.getTitle() + " не завершена; подробности в журнале приложения", operationId);
         }
     }
 
