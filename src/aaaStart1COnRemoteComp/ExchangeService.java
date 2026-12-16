@@ -160,41 +160,30 @@ public class ExchangeService {
     }
 
     /**
-     * Ручной «Стоп» для ПБ: снимает автообмен (вызывающий код), прекращает
-     * текущую операцию, принудительно завершает 1С, ждёт её завершения,
-     * очищает Temp и снимает блокировку. Строка последнего этапа сохраняется.
+     * Ручной «Стоп» для ПБ: прекращает текущую операцию и отложенные действия,
+     * очищает Temp и снимает блокировку. Конфигуратор 1С не завершается.
+     * Строка последнего этапа сохраняется.
      */
     public static boolean stopPeripheral(ServerInfo centralServer, ServerInfo peripheralServer) {
         if (peripheralServer == null) return true;
         StopContext ctx = requestStop(peripheralServer);
-        boolean killed = true;
         if (ctx != null) {
-            boolean current = peripheralServer.getId() != null
-                    && peripheralServer.getId().equals(ctx.currentTargetId);
             boolean all = !ctx.targetIds.isEmpty() && ctx.stopped.containsAll(ctx.targetIds);
-            if (ctx.targetIds.size() == 1 || current || all) {
-                ServerInfo host = ctx.currentProcessHost;
-                if (host != null) {
-                    killed = HangGuard.stopConfigurators(host, peripheralServer, 30_000L);
-                }
-                if (ctx.targetIds.size() == 1 || all) {
-                    try {
-                        ctx.thread.join(30_000L);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                    }
+            if (ctx.targetIds.size() == 1 || all) {
+                // Ждём только завершения потока приложения; 1С не трогаем.
+                try {
+                    ctx.thread.join(10_000L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                 }
             }
-        } else {
-            // Операции приложения нет, но конфигуратор ПБ мог быть запущен вручную.
-            killed = HangGuard.stopConfigurators(peripheralServer, peripheralServer, 30_000L);
         }
         if (centralServer != null) {
             clearExchangeTemp(centralServer, peripheralServer);
         }
         BlockedServers.unblock(peripheralServer);
         ExchangeStateStore.interrupt(peripheralServer, "Остановлено пользователем");
-        return killed;
+        return true;
     }
 
     private static ExchangeLocks acquireLocks(ServerInfo centralServer, List<ServerInfo> peripherals) {

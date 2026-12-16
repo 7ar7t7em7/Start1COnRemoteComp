@@ -870,8 +870,9 @@ public class MainController {
         confirm.setTitle("Остановить ПБ");
         confirm.setHeaderText(null);
         confirm.setContentText("Остановить все действия с ПБ «" + peripheral.getName() + "»?\n\n"
-                + "Текущий обмен будет прерван, конфигуратор 1С завершён, "
-                + "отложенные попытки удалены, Temp очищен, блокировка снята.");
+                + "Текущий обмен будет прерван в приложении, конфигуратор 1С "
+                + "не завершается, отложенные попытки удалены, Temp очищен, "
+                + "блокировка снята.");
         java.util.Optional<ButtonType> answer = confirm.showAndWait();
         if (answer.isEmpty() || answer.get() != ButtonType.OK) return;
 
@@ -887,7 +888,8 @@ public class MainController {
         stopTask.setOnSucceeded(e -> {
             refreshTreeSafely();
             if (Boolean.TRUE.equals(stopTask.getValue())) {
-                showInformation("ПБ «" + peripheral.getName() + "» остановлена.");
+                showInformation("Действия с ПБ «" + peripheral.getName()
+                        + "» остановлены. Конфигуратор 1С не завершался.");
             } else {
                 showWarning("Не удалось подтвердить завершение конфигуратора 1С для ПБ «"
                         + peripheral.getName() + "». Проверьте журнал.");
@@ -938,7 +940,8 @@ public class MainController {
         stopTask.setOnSucceeded(e -> {
             refreshTreeSafely();
             if (Boolean.TRUE.equals(stopTask.getValue())) {
-                showInformation("Операции ЦБ «" + central.getName() + "» остановлены.");
+                showInformation("Операции ЦБ «" + central.getName()
+                        + "» остановлены. Конфигураторы 1С не завершались.");
             } else {
                 showWarning("Не для всех ПБ ЦБ «" + central.getName()
                         + "» подтверждено завершение 1С. Проверьте журнал.");
