@@ -49,6 +49,12 @@ public class ServerInfo {
     private int intervalMinutes;
 
     /**
+     * Максимальная длительность этапа загрузки в минутах; 0 — значение
+     * по умолчанию. Применяется только к этапам «загрузка ПБ» и «загрузка ЦБ».
+     */
+    private int maxLoadMinutes;
+
+    /**
      * Суффикс рабочего каталога/имён файлов обмена (5–10 символов).
      * Задаётся у центральной базы; ПБ используют суффикс родительской ЦБ.
      */
@@ -56,6 +62,10 @@ public class ServerInfo {
 
     /** Значение интервала по умолчанию, если в карточке ПБ ничего не задано. */
     public static final int DEFAULT_INTERVAL_MINUTES = 30;
+
+    /** Лимит загрузки по умолчанию и максимально допустимое значение, минут. */
+    public static final int DEFAULT_MAX_LOAD_MINUTES = 5;
+    public static final int MAX_LOAD_MINUTES_LIMIT = 11;
 
     // ===== Конструкторы =====
 
@@ -191,6 +201,23 @@ ensureId();
     /** Интервал для планировщика: значение из карточки или 30 минут по умолчанию. */
     public int getEffectiveIntervalMinutes() {
         return intervalMinutes > 0 ? intervalMinutes : DEFAULT_INTERVAL_MINUTES;
+    }
+
+    /** Максимальная длительность этапа загрузки; 0 — не задана. */
+    public int getMaxLoadMinutes() {
+        return maxLoadMinutes;
+    }
+
+    public void setMaxLoadMinutes(int maxLoadMinutes) {
+        this.maxLoadMinutes = maxLoadMinutes;
+    }
+
+    /** Лимит этапа загрузки: из карточки, иначе 5 минут; не больше 11. */
+    public int getEffectiveMaxLoadMinutes() {
+        if (maxLoadMinutes <= 0) {
+            return DEFAULT_MAX_LOAD_MINUTES;
+        }
+        return Math.min(maxLoadMinutes, MAX_LOAD_MINUTES_LIMIT);
     }
 
     // ===== Удобные методы =====

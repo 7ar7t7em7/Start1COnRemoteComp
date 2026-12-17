@@ -38,6 +38,7 @@ public class ServerEditDialog {
     private TextField shareNameField; // НОВОЕ ПОЛЕ: Имя шары
     private TextField networkPathField; // Сетевой путь к папке PC
     private TextField intervalField; // Интервал автообмена в минутах
+    private TextField maxLoadField; // Лимит этапа загрузки в минутах (только у ПБ)
     private TextField exchangeSuffixField; // Суффикс имён файлов обмена (только у ЦБ)
 
     public ServerEditDialog(Stage owner, ServerInfo server, boolean readOnly, List<String> possibleParents) {
@@ -82,6 +83,9 @@ public class ServerEditDialog {
         networkPathField = new TextField(); networkPathField.setMaxWidth(Double.MAX_VALUE);
         intervalField = new TextField(); intervalField.setMaxWidth(Double.MAX_VALUE);
         intervalField.setPromptText("пусто = " + ServerInfo.DEFAULT_INTERVAL_MINUTES + " мин");
+        maxLoadField = new TextField(); maxLoadField.setMaxWidth(Double.MAX_VALUE);
+        maxLoadField.setPromptText("1–" + ServerInfo.MAX_LOAD_MINUTES_LIMIT
+                + " мин, пусто = " + ServerInfo.DEFAULT_MAX_LOAD_MINUTES);
         exchangeSuffixField = new TextField(); exchangeSuffixField.setMaxWidth(Double.MAX_VALUE);
         exchangeSuffixField.setPromptText("5–10 символов, например CB1");
         
@@ -103,7 +107,8 @@ public class ServerEditDialog {
         grid.add(centralCheckBox, 1, 12);
         grid.add(usePsExecCheckBox, 1, 13);
         grid.add(new Label("Интервал обмена (мин):"), 0, 14); grid.add(intervalField, 1, 14);
-        grid.add(new Label("Суффикс обмена (5–10):"), 0, 15); grid.add(exchangeSuffixField, 1, 15);
+        grid.add(new Label("MAX продолжительность Загрузки (мин):"), 0, 15); grid.add(maxLoadField, 1, 15);
+        grid.add(new Label("Суффикс обмена (5–10):"), 0, 16); grid.add(exchangeSuffixField, 1, 16);
 
         Button okButton = new Button("OK");
         Button cancelButton = new Button("Отмена");
@@ -120,7 +125,7 @@ public class ServerEditDialog {
         buttons.setPadding(new Insets(10, 10, 10, 10));
 
         javafx.scene.layout.VBox root = new javafx.scene.layout.VBox(grid, buttons);
-        Scene scene = new Scene(root, 480, 600); // Увеличили высоту
+        Scene scene = new Scene(root, 480, 650); // Увеличили высоту
         stage.setScene(scene);
         
         scene.getAccelerators().put(new KeyCodeCombination(KeyCode.ESCAPE), () -> stage.close());
@@ -144,6 +149,7 @@ public class ServerEditDialog {
             shareNameField.setEditable(false);
             networkPathField.setEditable(false);
             intervalField.setEditable(false);
+            maxLoadField.setEditable(false);
             exchangeSuffixField.setEditable(false);
         }
 
@@ -164,12 +170,17 @@ public class ServerEditDialog {
             networkPathField.setText(server.getNetworkPath());
             intervalField.setText(server.getIntervalMinutes() > 0
                     ? String.valueOf(server.getIntervalMinutes()) : "");
+            maxLoadField.setText(server.getMaxLoadMinutes() > 0
+                    ? String.valueOf(server.getMaxLoadMinutes()) : "");
             exchangeSuffixField.setText(server.getExchangeSuffix());
         }
 
-        centralCheckBox.selectedProperty().addListener(
-                (obs, oldVal, newVal) -> exchangeSuffixField.setDisable(!newVal));
+        centralCheckBox.selectedProperty().addListener((obs, oldVal, newVal) -> {
+            exchangeSuffixField.setDisable(!newVal);
+            maxLoadField.setDisable(newVal);
+        });
         exchangeSuffixField.setDisable(!centralCheckBox.isSelected());
+        maxLoadField.setDisable(centralCheckBox.isSelected());
     }
 
     private boolean isInputValid() {
@@ -194,6 +205,20 @@ public class ServerEditDialog {
                 }
             } catch (NumberFormatException e) {
                 error += "Интервал обмена должен быть целым числом минут.\n";
+            }
+        }
+
+        String maxLoadText = maxLoadField.getText() == null ? "" : maxLoadField.getText().trim();
+        if (!centralCheckBox.isSelected() && !maxLoadText.isEmpty()) {
+            try {
+                int minutes = Integer.parseInt(maxLoadText);
+                if (minutes < 1 || minutes > ServerInfo.MAX_LOAD_MINUTES_LIMIT) {
+                    error += "MAX продолжительность Загрузки должна быть от 1 до "
+                            + ServerInfo.MAX_LOAD_MINUTES_LIMIT + " минут (пусто — "
+                            + ServerInfo.DEFAULT_MAX_LOAD_MINUTES + " мин).\n";
+                }
+            } catch (NumberFormatException e) {
+                error += "MAX продолжительность Загрузки должна быть целым числом минут.\n";
             }
         }
 
@@ -223,6 +248,7 @@ public class ServerEditDialog {
         s.setShareName(shareNameField.getText()); // Сохраняем имя шары
         s.setNetworkPath(networkPathField.getText());
         s.setIntervalMinutes(readIntervalMinutes());
+        s.setMaxLoadMinutes(centralCheckBox.isSelected() ? 0 : readMaxLoadMinutes());
         s.setExchangeSuffix(centralCheckBox.isSelected()
                 ? exchangeSuffixField.getText() : null);
     }
@@ -230,6 +256,19 @@ public class ServerEditDialog {
     /** Пустое поле — 0, то есть интервал по умолчанию. */
     private int readIntervalMinutes() {
         String text = intervalField.getText();
+        if (text == null || text.isBlank()) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(text.trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    /** Пустое поле — 0, то есть лимит загрузки по умолчанию (5 минут). */
+    private int readMaxLoadMinutes() {
+        String text = maxLoadField.getText();
         if (text == null || text.isBlank()) {
             return 0;
         }

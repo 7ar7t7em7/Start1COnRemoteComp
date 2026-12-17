@@ -11,15 +11,19 @@ import java.util.Locale;
  * 1С (поэтому работает и с WMI, и с PsExec), находит процесс по имени из
  * {@code program1CPath} и пути к базе, раз в 15 секунд пишет снимок в
  * {@code hangwatch_*.csv} и завершает процесс, если операция идёт больше
- * 5 минут или если нет прогресса 120 секунд: не растут ни лог 1С, ни
- * процессорное время, ни счётчики ввода-вывода. Прогресс оценивается по
- * метрикам WMI; если они недоступны, работает только лимит 5 минут.
+ * 5 минут (для этапов загрузки — лимит из карточки ПБ, по умолчанию 5,
+ * максимум 11 минут) или если нет прогресса 120 секунд: не растут ни лог 1С,
+ * ни процессорное время, ни счётчики ввода-вывода. Прогресс оценивается по
+ * метрикам WMI; если они недоступны, работает только жёсткий лимит операции.
  * После kill ПБ блокируется до ручного снятия блокировки.
  */
 public final class HangGuard {
 
-    /** Жёсткий лимит операции: дольше — kill и блокировка ПБ. */
-    private static final long KILL_AFTER_MS = 5 * 60 * 1000L;
+    /**
+     * Жёсткий лимит операции для выгрузки: дольше — kill и блокировка ПБ.
+     * Для этапов загрузки используется значение из карточки ПБ.
+     */
+    private static final long DEFAULT_KILL_AFTER_MS = 5 * 60 * 1000L;
     /**
      * Нет прогресса дольше этого — kill раньше жёсткого лимита. Прогрессом
      * считается рост лога, CPU или счётчиков ввода-вывода. 120 секунд, а не
@@ -42,6 +46,8 @@ public final class HangGuard {
     private final String logFileName;
     private final WmiBatRunner wmi;
     private final long startedAt;
+    /** Лимит операции этого запуска сторожа (для загрузки — из карточки ПБ). */
+    private final long operationLimitMs;
 
     private volatile long pid = -1;
     private volatile long launcherPid = -1;
@@ -72,6 +78,9 @@ public final class HangGuard {
         this.logShare = logShare;
         this.logFileName = logFileName;
         this.startedAt = System.currentTimeMillis();
+        this.operationLimitMs = isLoadStage(stage) && subject != null
+                ? subject.getEffectiveMaxLoadMinutes() * 60_000L
+                : DEFAULT_KILL_AFTER_MS;
         this.wmi = new WmiBatRunner(processHost.getIp(), processHost.getSmbUser(),
                 processHost.getSmbPassword(), 20);
     }
@@ -79,6 +88,11 @@ public final class HangGuard {
     /** Включено ли наблюдение для этой ПБ. */
     public static boolean isMonitored(ServerInfo server) {
         return server != null && !server.isCentral();
+    }
+
+    /** Этапы загрузки: для них действует лимит из карточки ПБ. */
+    private static boolean isLoadStage(String stage) {
+        return stage != null && stage.toLowerCase(Locale.ROOT).startsWith("загрузка");
     }
 
     /**
@@ -291,16 +305,16 @@ public final class HangGuard {
                                 elapsed, logBytes, usable ? metrics : null,
                                 "нет прогресса " + (stalled / 1000) + " с");
                     }
-                    if (elapsed >= KILL_AFTER_MS) {
+                    if (elapsed >= operationLimitMs) {
                         kill("операция «" + stage + "» идёт более "
-                                + (KILL_AFTER_MS / 60000) + " минут");
+                                + (operationLimitMs / 60000) + " минут");
                         return;
                     }
                 } else {
                     ProcessWatchLog.write("WAIT_PID", subject, processHost, stage, -1,
                             elapsed, logBytes, null, "");
-                    if (elapsed >= KILL_AFTER_MS) {
-                        message = "процесс 1С не найден за " + (KILL_AFTER_MS / 60000) + " минут";
+                    if (elapsed >= operationLimitMs) {
+                        message = "процесс 1С не найден за " + (operationLimitMs / 60000) + " минут";
                         AppLogger.error("HangGuard: «" + subject.getName() + "» — " + message);
                         finished = true;
                         return;
