@@ -408,7 +408,7 @@ public class ExchangeService {
                 return new ExchangeResult(false, "У центрального сервера не заполнены пути к 1С или базе.");
             }
             if (isBlank(centralServer.getSmbUser()) || isBlank(centralServer.getSmbPassword())) {
-                return new ExchangeResult(false, "У центрального сервера не заполнены логин/пароль SMB/WMI.");
+                return new ExchangeResult(false, "У центрального сервера не заполнены логин/пароль SMB/PsExec.");
             }
             if (!checkServerAvailabilityThorough(centralServer, "выгрузка из центральной базы")) {
                 return new ExchangeResult(false, "Выгрузка отменена: центральный компьютер недоступен по Ping.");
@@ -499,9 +499,6 @@ public class ExchangeService {
                 }
                 AppLogger.info("Результат запуска BAT: " + execResult.getShortString());
                 markProcess(st, execResult);
-                if (guard != null) {
-                    guard.attachLauncherPid(execResult.getPid());
-                }
                 st.mark("ожидание лога");
 
                 try {
@@ -926,9 +923,6 @@ public class ExchangeService {
                 }
                 AppLogger.info("Результат запуска BAT: " + execResult.getShortString());
                 markProcess(st, execResult);
-                if (guard != null) {
-                    guard.attachLauncherPid(execResult.getPid());
-                }
                 st.mark("ожидание лога");
 
                 try {
@@ -1152,9 +1146,6 @@ public class ExchangeService {
                 }
                 AppLogger.info("Результат запуска BAT: " + execResult.getShortString());
                 markProcess(st, execResult);
-                if (guard != null) {
-                    guard.attachLauncherPid(execResult.getPid());
-                }
                 st.mark("ожидание лога");
 
                 try {
@@ -1447,9 +1438,6 @@ public class ExchangeService {
                 }
                 AppLogger.info("Результат запуска BAT: " + execResult.getShortString());
                 markProcess(st, execResult);
-                if (guard != null) {
-                    guard.attachLauncherPid(execResult.getPid());
-                }
                 st.mark("ожидание лога");
 
                 try {
@@ -1538,7 +1526,7 @@ public class ExchangeService {
 
     /**
      * Проставляет метки запуска/возврата процесса и пишет его длительность.
-     * Для WMI startedAt/finishedAt почти совпадают — там основное время берётся из лога 1С.
+     * Основное время работы 1С берётся из её лога.
      */
     private static void markProcess(StageTimer st, RemoteExecutor.ExecutionResult exec) {
         st.markAt("процесс запущен", exec.getStartedAt());
@@ -1898,8 +1886,8 @@ public class ExchangeService {
     }
 
     /**
-     * Ждёт освобождения конфигуратора базы: его может держать старый
-     * автообмен. Проверка повторяется раз в 20 секунд, всего до
+     * Ждёт освобождения запущенного приложением конфигуратора базы: его может
+     * держать старый автообмен. Проверка повторяется раз в 20 секунд, всего до
      * {@link #BUSY_WAIT_LIMIT} раз. Возвращает {@code null}, если база
      * освободилась, иначе — причину, по которой ждать больше не имеет смысла.
      */

@@ -760,3 +760,40 @@
 -   **Git:** прежние ветки `feature/max-load-duration` и `chore/remove-dry-run`
     влиты в локальный `master` (`19d5924`); push не выполнялся. Изменения
     2026-12-18 находятся в локальной ветке `dev`.
+
+### 6.29. 2026-12-18 — отказ от удалённого WMI: локальный VBScript-помощник
+
+-   **Дата:** 2026-12-18, вечер.
+-   **Ветка:** `feature/local-wmi-helper` (от `dev`).
+-   **Файлы:** `ServerProcessHelper.java` (новый), `ae_proc_helper.vbs`
+    (новый ресурс), `HangGuard.java`, `RemoteExecutor.java`,
+    `ProcessWatchLog.java`, `ServerInfo.java`, `ServerEditDialog.java`,
+    `ExchangeService.java`, `WmiBatRunner.java` (удалён),
+    `NOTE_local_wmi_helper.md`, `HANDOFF_current_state.md`.
+-   **Проверка на сервере Севастополя `10.2.4.126` (Windows Server 2003):**
+    -   `wmic.exe` через PsExec зависает и под `-s` (SYSTEM), и от служебной
+        учётной записи: процесс виден, CPU `0:00:00`, вывод пуст;
+    -   VBScript через `cscript.exe` под `PsExec -s` работает: локальный
+        WMI вернул PID, `CommandLine`, CPU, память, потоки, дескрипторы и
+        счётчики I/O;
+    -   helper `list`/`metrics` проверены вручную на `services.exe`.
+-   **Что сделано:**
+    -   удалённые WMI-запросы и `WmiBatRunner` удалены; процессы 1С
+        читаются через `ServerProcessHelper`, который через PsExec запускает
+        на сервере `cscript.exe c:\ae\ae_proc_helper.vbs ...`;
+    -   helper автоматически загружается через SMB `ae$` на сервер при
+        первом запросе за запуск приложения;
+    -   `RemoteExecutor` запускает BAT только через PsExec; поле
+        `usePsExec` и чекбокс «Использовать PsExec» удалены;
+    -   «своим» считается только конфигуратор, запущенный приложением
+        (в командной строке есть `/@c:\ae\aeparams_<суффикс>.prm`); ручной
+        конфигуратор проверка занятости не блокирует и не завершается;
+    -   метрики, критерий «нет прогресса 120 с», жёсткий лимит, kill и
+        журнал `hangwatch` сохранены.
+-   **Проверка кода:** сборка по `AGENTS.md` и `run.bat build` проходят;
+    временными тестами проверены разбор ответов helper и фильтр по
+    реальной командной строке 1С из журнала. `exists`/`terminate` и
+    реальный обмен — за пользователем.
+-   **Осталось:** проверить на живом обмене; проверить сервер с UAC (Ялта);
+    при необходимости — снимать устаревшие классы `WmiBatRunner*.class` из
+    каталога сборки при обновлении поверх старой версии.

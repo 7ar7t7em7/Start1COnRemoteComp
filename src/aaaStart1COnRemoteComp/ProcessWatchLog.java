@@ -38,7 +38,8 @@ public final class ProcessWatchLog {
      * @param note      примечание
      */
     public static void write(String state, ServerInfo subject, ServerInfo host, String stage,
-            long pid, long elapsedMs, long logSize, WmiBatRunner.ProcessMetrics metrics, String note) {
+            long pid, long elapsedMs, long logSize, ServerProcessHelper.ProcessMetrics metrics,
+            String note) {
         if (subject == null) {
             return;
         }

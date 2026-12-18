@@ -8,13 +8,15 @@ import java.util.Locale;
  * Наблюдение за процессом 1С во время обмена.
  *
  * <p>Включено для всех периферийных баз. Сторож запускается <b>до</b> запуска
- * 1С (поэтому работает и с WMI, и с PsExec), находит процесс по имени из
- * {@code program1CPath} и пути к базе, раз в 15 секунд пишет снимок в
+ * 1С, находит только запущенный приложением конфигуратор по имени из
+ * {@code program1CPath}, пути к базе и признаку запуска из
+ * {@code aeparams_*.prm}, раз в 15 секунд пишет снимок в
  * {@code hangwatch_*.csv} и завершает процесс, если операция идёт больше
  * 5 минут (для этапов загрузки — лимит из карточки ПБ, по умолчанию 5,
  * максимум 11 минут) или если нет прогресса 120 секунд: не растут ни лог 1С,
  * ни процессорное время, ни счётчики ввода-вывода. Прогресс оценивается по
- * метрикам WMI; если они недоступны, работает только жёсткий лимит операции.
+ * метрикам локального WMI на сервере (через VBScript-помощник и PsExec);
+ * если они недоступны, работает только жёсткий лимит операции.
  * После kill ПБ блокируется до ручного снятия блокировки.
  */
 public final class HangGuard {
@@ -44,18 +46,17 @@ public final class HangGuard {
     private final SmbFileTransfer transfer;
     private final String logShare;
     private final String logFileName;
-    private final WmiBatRunner wmi;
+    private final ServerProcessHelper processHelper;
     private final long startedAt;
     /** Лимит операции этого запуска сторожа (для загрузки — из карточки ПБ). */
     private final long operationLimitMs;
 
     private volatile long pid = -1;
-    private volatile long launcherPid = -1;
     private volatile boolean aborted;
     private volatile boolean killed;
     private volatile boolean finished;
     private volatile String message;
-    private volatile WmiBatRunner.ProcessMetrics lastMetrics;
+    private volatile ServerProcessHelper.ProcessMetrics lastMetrics;
     private boolean noMatchLogged;
     private boolean noProcessLogged;
 
@@ -81,7 +82,7 @@ public final class HangGuard {
         this.operationLimitMs = isLoadStage(stage) && subject != null
                 ? subject.getEffectiveMaxLoadMinutes() * 60_000L
                 : DEFAULT_KILL_AFTER_MS;
-        this.wmi = new WmiBatRunner(processHost.getIp(), processHost.getSmbUser(),
+        this.processHelper = new ServerProcessHelper(processHost.getIp(), processHost.getSmbUser(),
                 processHost.getSmbPassword(), 20);
     }
 
@@ -96,7 +97,7 @@ public final class HangGuard {
     }
 
     /**
-     * Проверяет, не запущен ли уже конфигуратор этой базы. Возвращает текст
+     * Проверяет, не запущен ли уже конфигуратор этой базы приложением. Возвращает текст
      * причины, если запущен, иначе {@code null}. Побочных действий не
      * выполняет: ждать освобождения или отменять операцию решает вызывающий
      * код (конфигуратор может держать старый автообмен).
@@ -111,9 +112,10 @@ public final class HangGuard {
             return null;
         }
         try {
-            WmiBatRunner wmi = new WmiBatRunner(processHost.getIp(), processHost.getSmbUser(),
+            ServerProcessHelper helper = new ServerProcessHelper(processHost.getIp(),
+                    processHost.getSmbUser(),
                     processHost.getSmbPassword(), 20);
-            for (WmiBatRunner.ProcessEntry entry : wmi.listProcesses(imageName)) {
+            for (ServerProcessHelper.ProcessEntry entry : helper.listProcesses(imageName)) {
                 if (isOurs(entry.commandLine, basePath)) {
                     return "конфигуратор уже запущен (PID " + entry.pid + ")";
                 }
@@ -149,15 +151,6 @@ public final class HangGuard {
         return message;
     }
 
-    /** PID процесса, который запустил 1С (cmd.exe/BAT). Помогает найти дочерний 1cv7s.exe. */
-    public void attachLauncherPid(long launcherPid) {
-        if (launcherPid > 0) {
-            this.launcherPid = launcherPid;
-            AppLogger.info("HangGuard: «" + subject.getName() + "» — PID запускающего процесса "
-                    + launcherPid);
-        }
-    }
-
     /** Останавливает наблюдение без отметки о зависании (ручной «Стоп»). */
     public void abortForStop() {
         aborted = true;
@@ -181,15 +174,16 @@ public final class HangGuard {
         if (image == null || basePath.isEmpty()) {
             return true;
         }
-        WmiBatRunner wmi = new WmiBatRunner(processHost.getIp(), processHost.getSmbUser(),
+        ServerProcessHelper helper = new ServerProcessHelper(processHost.getIp(),
+                processHost.getSmbUser(),
                 processHost.getSmbPassword(), 20);
         long deadline = System.currentTimeMillis() + timeoutMs;
         boolean logged = false;
         while (true) {
             try {
-                List<WmiBatRunner.ProcessEntry> processes = wmi.listProcesses(image);
+                List<ServerProcessHelper.ProcessEntry> processes = helper.listProcesses(image);
                 boolean found = false;
-                for (WmiBatRunner.ProcessEntry entry : processes) {
+                for (ServerProcessHelper.ProcessEntry entry : processes) {
                     if (!isOurs(entry.commandLine, basePath)) continue;
                     found = true;
                     if (!logged) {
@@ -198,7 +192,7 @@ public final class HangGuard {
                                 + " на " + processHost.getName() + ".");
                     }
                     try {
-                        wmi.terminateProcess(entry.pid);
+                        helper.terminateProcess(entry.pid);
                     } catch (Exception e) {
                         AppLogger.warn("Стоп ПБ: не удалось завершить PID " + entry.pid
                                 + ": " + e.getMessage());
@@ -251,9 +245,9 @@ public final class HangGuard {
                 }
 
                 if (pid > 0) {
-                    WmiBatRunner.ProcessMetrics metrics = null;
+                    ServerProcessHelper.ProcessMetrics metrics = null;
                     try {
-                        metrics = wmi.getProcessMetrics(pid);
+                        metrics = processHelper.getProcessMetrics(pid);
                     } catch (Exception e) {
                         AppLogger.warn("HangGuard: метрики PID " + pid + " не получены: "
                                 + e.getMessage());
@@ -262,7 +256,7 @@ public final class HangGuard {
                     if (!usable) {
                         boolean alive = false;
                         try {
-                            alive = wmi.isProcessAliveById(pid);
+                            alive = processHelper.isProcessAliveById(pid);
                         } catch (Exception e) {
                             AppLogger.warn("HangGuard: проверка PID " + pid + " не удалась: "
                                     + e.getMessage());
@@ -339,7 +333,7 @@ public final class HangGuard {
      * загрузке 1С может держать его пустым до самого конца), поэтому в этом
      * случае работает только жёсткий лимит.
      */
-    private long trackProgress(long logBytes, WmiBatRunner.ProcessMetrics metrics) {
+    private long trackProgress(long logBytes, ServerProcessHelper.ProcessMetrics metrics) {
         long now = System.currentTimeMillis();
         if (metrics == null) {
             lastProgressAt = now;
@@ -368,11 +362,11 @@ public final class HangGuard {
     }
 
     /**
-     * Метрики пригодны для оценки прогресса. Если разбор WMI вернул все нули,
+     * Метрики пригодны для оценки прогресса. Если помощник вернул все нули,
      * данные считаются недоступными: иначе сбой опроса не отличить от
      * действительно замороженного процесса.
      */
-    private static boolean isUsable(WmiBatRunner.ProcessMetrics metrics) {
+    private static boolean isUsable(ServerProcessHelper.ProcessMetrics metrics) {
         return metrics != null && (metrics.cpu100ns > 0 || metrics.readBytes > 0
                 || metrics.writeBytes > 0 || metrics.workingSet > 0);
     }
@@ -381,7 +375,7 @@ public final class HangGuard {
         return logBytes >= 0 ? logBytes + " байт" : "файла нет";
     }
 
-    private static String cpuText(WmiBatRunner.ProcessMetrics metrics) {
+    private static String cpuText(ServerProcessHelper.ProcessMetrics metrics) {
         return metrics == null ? "н/д"
                 : String.format(Locale.ROOT, "%.1f с", metrics.cpu100ns / 10_000_000.0);
     }
@@ -394,12 +388,12 @@ public final class HangGuard {
                 + "; завершаю процесс 1С PID " + pid);
         boolean terminated = false;
         try {
-            terminated = wmi.terminateProcess(pid);
+            terminated = processHelper.terminateProcess(pid);
         } catch (Exception e) {
             AppLogger.error("HangGuard: не удалось завершить PID " + pid + ": " + e.getMessage());
         }
         AppLogger.error("HangGuard: завершение PID " + pid
-                + (terminated ? " принято WMI" : " не подтверждено WMI"));
+                + (terminated ? " принято локальным WMI" : " не подтверждено локальным WMI"));
         BlockedServers.block(subject, reason + " (PID " + pid + ")");
         ProblemLog.write("ЗАВИСАНИЕ", subject, reason + " (PID " + pid + ")");
         ProcessWatchLog.write("KILL", subject, processHost, stage, pid, elapsed(),
@@ -414,25 +408,18 @@ public final class HangGuard {
             return -1;
         }
         try {
-            // Сначала ищем конфигуратор среди детей запустившего BAT cmd.exe.
-            if (launcherPid > 0) {
-                for (WmiBatRunner.ProcessEntry entry : wmi.listProcessesByParent(launcherPid)) {
-                    if (isOurs(entry.commandLine, basePath)) {
-                        return entry.pid;
-                    }
-                }
-            }
-            List<WmiBatRunner.ProcessEntry> processes = wmi.listProcesses(imageName);
+            List<ServerProcessHelper.ProcessEntry> processes = processHelper.listProcesses(imageName);
             int configurators = 0;
             int withoutCommandLine = 0;
             String sample = null;
-            for (WmiBatRunner.ProcessEntry entry : processes) {
+            for (ServerProcessHelper.ProcessEntry entry : processes) {
                 if (entry.commandLine == null || entry.commandLine.isBlank()) {
                     withoutCommandLine++;
                     continue;
                 }
-                if (!isConfigurator(entry.commandLine)) {
-                    // Обычная сессия пользователя: её нельзя ни блокировать, ни завершать.
+                if (!isConfigurator(entry.commandLine) || !isAppLaunch(entry.commandLine)) {
+                    // Обычная сессия пользователя или конфигуратор, запущенный
+                    // вручную: их нельзя ни блокировать, ни завершать.
                     continue;
                 }
                 configurators++;
@@ -446,17 +433,18 @@ public final class HangGuard {
             // Диагностика: почему не нашли.
             if (!noMatchLogged && processes.isEmpty() && !noProcessLogged) {
                 noProcessLogged = true;
-                AppLogger.warn("HangGuard: WMI не вернул процессы " + imageName
+                AppLogger.warn("HangGuard: локальный WMI не вернул процессы " + imageName
                         + " на " + processHost.getName());
             } else if (!noMatchLogged && configurators > 0) {
                 noMatchLogged = true;
-                AppLogger.warn("HangGuard: конфигураторы " + imageName + " найдены ("
+                AppLogger.warn("HangGuard: конфигураторы " + imageName
+                        + ", запущенные приложением, найдены ("
                         + configurators + "), но ни один не совпал с базой '" + basePath
                         + "'. Пример: " + shorten(sample));
             } else if (!noMatchLogged && withoutCommandLine > 0
                     && withoutCommandLine == processes.size()) {
                 noMatchLogged = true;
-                AppLogger.warn("HangGuard: WMI не вернул командную строку процессов "
+                AppLogger.warn("HangGuard: локальный WMI не вернул командную строку процессов "
                         + imageName + " на " + processHost.getName() + " ("
                         + withoutCommandLine + " шт.) — процесс 1С не опознать");
             }
@@ -506,7 +494,18 @@ public final class HangGuard {
      * запускает 1С как {@code "<1cv7s.exe>" config /d"<база>" ...}.
      */
     private static boolean isOurs(String commandLine, String basePath) {
-        return isConfigurator(commandLine) && commandLineHasBasePath(commandLine, basePath);
+        return isConfigurator(commandLine) && isAppLaunch(commandLine)
+                && commandLineHasBasePath(commandLine, basePath);
+    }
+
+    /**
+     * Конфигуратор запущен приложением по сформированному им BAT: в командной
+     * строке есть {@code /@c:\ae\aeparams_<суффикс>.prm}. Ручной запуск 1С
+     * таким признаком не обладает и не должен считаться нашим.
+     */
+    private static boolean isAppLaunch(String commandLine) {
+        String norm = commandLine == null ? "" : commandLine.toLowerCase(Locale.ROOT);
+        return norm.contains("/@c:\\ae\\aeparams_") && norm.contains(".prm");
     }
 
     /**

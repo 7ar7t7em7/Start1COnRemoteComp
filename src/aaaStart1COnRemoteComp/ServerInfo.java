@@ -32,14 +32,11 @@ public class ServerInfo {
     /** Признак: true — центральный сервер, false — периферийный */
     private boolean central;
     
-    /** Логин для SMB и WMI (например, "svarog\\admin-db") */
+    /** Логин для SMB и PsExec (например, "svarog\\admin-db") */
     private String smbUser;
 
-    /** Пароль для SMB и WMI */
+    /** Пароль для SMB и PsExec */
     private String smbPassword;
-    
-    /** true = запуск через PsExec, false = запуск через WMI */
-    private boolean usePsExec;
     
     private String shareName; // Имя сетевой шары (например, "1c_Rub")
     
@@ -164,9 +161,6 @@ ensureId();
     public void setCentral(boolean central) {
         this.central = central;
     }
-    
-    public boolean isUsePsExec() { return usePsExec; }
-    public void setUsePsExec(boolean usePsExec) { this.usePsExec = usePsExec; }
     
     public String getNetworkPath() {
         return networkPath == null ? "" : networkPath;

@@ -34,7 +34,6 @@ public class ServerEditDialog {
     private CheckBox centralCheckBox;
     private TextField smbUserField;
     private PasswordField smbPasswordField;
-    private CheckBox usePsExecCheckBox;
     private TextField shareNameField; // НОВОЕ ПОЛЕ: Имя шары
     private TextField networkPathField; // Сетевой путь к папке PC
     private TextField intervalField; // Интервал автообмена в минутах
@@ -76,7 +75,6 @@ public class ServerEditDialog {
         databaseNameField = new TextField(); databaseNameField.setMaxWidth(Double.MAX_VALUE);
         parentComboBox = new ComboBox<>();  
         centralCheckBox = new CheckBox("Центральный сервер");
-        usePsExecCheckBox = new CheckBox("Использовать PsExec (обход блокировки WMI)");
         smbUserField = new TextField(); smbUserField.setMaxWidth(Double.MAX_VALUE);
         smbPasswordField = new PasswordField(); smbPasswordField.setMaxWidth(Double.MAX_VALUE);
         shareNameField = new TextField(); shareNameField.setMaxWidth(Double.MAX_VALUE); // Инициализация поля шары
@@ -97,18 +95,17 @@ public class ServerEditDialog {
         grid.add(new Label("Имя БД:"), 0, 5);         grid.add(databaseNameField, 1, 5);
         grid.add(new Label("DBSIGN:"), 0, 6);         grid.add(dbSignField, 1, 6);
         grid.add(new Label("Родитель:"), 0, 7);       grid.add(parentComboBox, 1, 7);
-        grid.add(new Label("Логин SMB/WMI:"), 0, 8);  grid.add(smbUserField, 1, 8);
-        grid.add(new Label("Пароль SMB/WMI:"), 0, 9); grid.add(smbPasswordField, 1, 9);
+        grid.add(new Label("Логин SMB/PsExec:"), 0, 8);  grid.add(smbUserField, 1, 8);
+        grid.add(new Label("Пароль SMB/PsExec:"), 0, 9); grid.add(smbPasswordField, 1, 9);
         
         // Добавляем поле имени шары
         grid.add(new Label("Имя шары (SMB):"), 0, 10); grid.add(shareNameField, 1, 10);
         grid.add(new Label("Сетевой путь:"), 0, 11); grid.add(networkPathField, 1, 11);
 
         grid.add(centralCheckBox, 1, 12);
-        grid.add(usePsExecCheckBox, 1, 13);
-        grid.add(new Label("Интервал обмена (мин):"), 0, 14); grid.add(intervalField, 1, 14);
-        grid.add(new Label("MAX продолжительность Загрузки (мин):"), 0, 15); grid.add(maxLoadField, 1, 15);
-        grid.add(new Label("Суффикс обмена (5–10):"), 0, 16); grid.add(exchangeSuffixField, 1, 16);
+        grid.add(new Label("Интервал обмена (мин):"), 0, 13); grid.add(intervalField, 1, 13);
+        grid.add(new Label("MAX продолжительность Загрузки (мин):"), 0, 14); grid.add(maxLoadField, 1, 14);
+        grid.add(new Label("Суффикс обмена (5–10):"), 0, 15); grid.add(exchangeSuffixField, 1, 15);
 
         Button okButton = new Button("OK");
         Button cancelButton = new Button("Отмена");
@@ -165,7 +162,6 @@ public class ServerEditDialog {
             parentComboBox.setValue(server.getParentName());
             smbUserField.setText(server.getSmbUser());
             smbPasswordField.setText(server.getSmbPassword());
-            usePsExecCheckBox.setSelected(server.isUsePsExec());
             shareNameField.setText(server.getShareName()); // Загружаем имя шары
             networkPathField.setText(server.getNetworkPath());
             intervalField.setText(server.getIntervalMinutes() > 0
@@ -244,7 +240,6 @@ public class ServerEditDialog {
         s.setParentName(parentComboBox.getValue());
         s.setSmbUser(smbUserField.getText());
         s.setSmbPassword(smbPasswordField.getText());
-        s.setUsePsExec(usePsExecCheckBox.isSelected());
         s.setShareName(shareNameField.getText()); // Сохраняем имя шары
         s.setNetworkPath(networkPathField.getText());
         s.setIntervalMinutes(readIntervalMinutes());

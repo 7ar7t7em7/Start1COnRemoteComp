@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Выполняет BAT-файлы на удалённых серверах через PsExec или WMI.
+ * Выполняет BAT-файлы на удалённых серверах через PsExec.
  */
 public class RemoteExecutor {
 
@@ -18,46 +18,33 @@ public class RemoteExecutor {
      * Результат выполнения удалённой команды.
      */
     public static class ExecutionResult {
-        private final long pid;
-        private final String returnValue;
         private final int exitCode;
         private final String output;
-        private final String strategy;
         private long startedAt;
         private long finishedAt;
 
-        public ExecutionResult(String strategy, long pid, String returnValue, int exitCode, String output) {
-            this.strategy = strategy;
-            this.pid = pid;
-            this.returnValue = returnValue;
+        public ExecutionResult(int exitCode, String output) {
             this.exitCode = exitCode;
             this.output = output;
         }
 
         public String getShortString() {
-            if ("PsExec".equals(strategy)) {
-                return "PsExec (ExitCode=" + exitCode + "): " + output.trim().replace("\r\n", " ");
-            } else {
-                return "WMI (PID=" + pid + ", ReturnValue=" + returnValue + ")"
-                        + (exitCode == 0 ? "" : ": " + output.trim().replace("\\r\\n", " "));
-            }
+            return "PsExec (ExitCode=" + exitCode + "): "
+                    + output.trim().replace("\r\n", " ");
         }
 
-        public long getPid()         { return pid; }
         public long getStartedAt()  { return startedAt; }
         public long getFinishedAt() { return finishedAt; }
         public int  getExitCode()   { return exitCode; }
-        public String getOutput()   { return output; }
 
         public ExecutionResult withTimes(long startedAt, long finishedAt) {
-            ExecutionResult r = new ExecutionResult(strategy, pid, returnValue, exitCode, output);
+            ExecutionResult r = new ExecutionResult(exitCode, output);
             r.startedAt = startedAt;
             r.finishedAt = finishedAt;
             return r;
         }
-        
+
         public boolean isSuccess() {
-            if ("WMI".equals(strategy)) return pid > 0 && "0".equals(returnValue);
             return exitCode == 0;
         }
     }
@@ -67,9 +54,7 @@ public class RemoteExecutor {
      */
     public static ExecutionResult execute(ServerInfo server, String remoteBatPath) throws Exception {
         long t0 = System.currentTimeMillis();
-        ExecutionResult r = server.isUsePsExec()
-                ? executeViaPsExec(server, remoteBatPath)
-                : executeViaWmi(server, remoteBatPath);
+        ExecutionResult r = executeViaPsExec(server, remoteBatPath);
         return r.withTimes(t0, System.currentTimeMillis());
     }
 
@@ -81,7 +66,8 @@ public class RemoteExecutor {
      * интерактивной сессии {@code -i} мешает. Проверено на Ялте 2026-12-10:
      * {@code -h} без {@code -i} подключается, без {@code -h} — нет.
      */
-    private static ExecutionResult executeViaPsExec(ServerInfo server, String remoteBatPath) throws Exception {
+    private static ExecutionResult executeViaPsExec(ServerInfo server, String remoteBatPath)
+            throws Exception {
         ExecutionResult result = runPsExec(server, remoteBatPath, true, false);
         if (result.isSuccess() || !isConnectError(result)) {
             return result;
@@ -100,10 +86,10 @@ public class RemoteExecutor {
      * ExitCode=6 и в выводе «Couldn't access» / «The handle is invalid».
      */
     private static boolean isConnectError(ExecutionResult result) {
-        if (result.getExitCode() != 6 || result.getOutput() == null) {
+        if (result.getExitCode() != 6 || result.output == null) {
             return false;
         }
-        String text = result.getOutput().toLowerCase(java.util.Locale.ROOT);
+        String text = result.output.toLowerCase(java.util.Locale.ROOT);
         return text.contains("couldn't access")
                 || text.contains("handle is invalid")
                 || text.contains("неверный дескриптор");
@@ -120,7 +106,7 @@ public class RemoteExecutor {
         if (interactive) {
             cmdList.add("-i");
         }
-        cmdList.add("\\\\" + server.getIp()); // <-- ИСПРАВЛЕНО ЗДЕСЬ (4 слэша)
+        cmdList.add("\\\\" + server.getIp());
         cmdList.add("-u");
         cmdList.add(server.getSmbUser());
         cmdList.add("-p");
@@ -143,32 +129,9 @@ public class RemoteExecutor {
         boolean finished = process.waitFor(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         if (!finished) {
             process.destroyForcibly();
-            return new ExecutionResult("PsExec", -1, "N/A", -1, "PsExec: Таймаут выполнения");
+            return new ExecutionResult(-1, "PsExec: Таймаут выполнения");
         }
 
-        int exitCode = process.exitValue();
-        return new ExecutionResult("PsExec", -1, "N/A", exitCode, output.toString());
-    }
-
-    private static ExecutionResult executeViaWmi(ServerInfo server, String remoteBatPath) throws Exception {
-        WmiBatRunner wmi = new WmiBatRunner(
-                server.getIp(),
-                server.getSmbUser(),
-                server.getSmbPassword(),
-                60
-        );
-        String rawResult = wmi.runBat(remoteBatPath);
-
-        long pid = -1;
-        String returnValue = "N/A";
-
-        java.util.regex.Matcher mPid = java.util.regex.Pattern.compile("ProcessId\\s*=\\s*(\\d+)").matcher(rawResult);
-        if (mPid.find()) pid = Long.parseLong(mPid.group(1));
-
-        java.util.regex.Matcher mRet = java.util.regex.Pattern.compile("ReturnValue\\s*=\\s*(\\d+)").matcher(rawResult);
-        if (mRet.find()) returnValue = mRet.group(1);
-
-        int exitCode = ("0".equals(returnValue) && pid > 0) ? 0 : 1;
-        return new ExecutionResult("WMI", pid, returnValue, exitCode, rawResult);
+        return new ExecutionResult(process.exitValue(), output.toString());
     }
 }
