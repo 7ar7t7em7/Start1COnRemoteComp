@@ -1200,6 +1200,7 @@ public class MainController {
         if (ExchangeService.isExchangeActive(server)) return "Идет обмен";
         if (BlockedServers.isBlocked(server)) return "заблокирован";
         if (autoExchange == null || !autoExchange.isEnabled(server)) return "";
+        if (autoExchange.isWaitingForPing(server)) return "ждёт связи";
         long seconds = autoExchange.secondsUntilNextRun(server);
         if (seconds < 0) return "";
         long rounded = (seconds / 5) * 5;

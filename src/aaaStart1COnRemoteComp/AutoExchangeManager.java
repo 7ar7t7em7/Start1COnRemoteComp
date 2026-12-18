@@ -13,25 +13,36 @@ import java.util.concurrent.Executors;
  * Автообмен выбранных периферийных баз.
  *
  * Планировщик работает в отдельном daemon-потоке, пока открыто приложение.
- * Для каждой включённой ПБ запускает полный обмен (выгрузка ЦБ → загрузка ПБ →
- * выгрузка ПБ → загрузка ЦБ). Внутри одной ЦБ — строго по одной базе; ПБ
- * разных ЦБ могут обмениваться одновременно. Интервал берётся
- * из карточки ПБ (поле «Интервал обмена»), если не задан — 30 минут.
+ * Полный обмен состоит из двух основных этапов: «выгрузка из ЦБ — загрузка
+ * в ПБ» и «выгрузка из ПБ — загрузка в ЦБ». Перед каждым основным этапом
+ * проверяется доступность ПБ по Ping. Если ПБ недоступна, автообмен не
+ * блокируется: он ждёт и проверяет Ping раз в минуту, а после появления связи
+ * продолжает с того основного этапа, на котором остановился. ЦБ при этом
+ * считается доступной. Внутри одной ЦБ — строго по одной базе; ПБ разных ЦБ
+ * могут обмениваться одновременно. Интервал берётся из карточки ПБ (поле
+ * «Интервал обмена»), если не задан — 30 минут.
  *
  * Выбор ПБ не сохраняется: после запуска приложения автообмен выключен для
- * всех, пользователь включает его вручную.
+ * всех, пользователь включает его вручную. Ожидание Ping и незавершённый
+ * основной этап тоже не сохраняются: после повторного включения обмен
+ * начинается с первого основного этапа.
  *
- * Поведение при ошибках зависит от этапа: сбои этапов 1–3 повторяются через
- * 1 минуту (не более 10 раз подряд), сбой этапа 4 — только в следующем цикле.
- * ПБ разных ЦБ обслуживаются параллельно, по одному воркеру на ЦБ.
+ * Остальные ошибки обрабатываются как раньше: сбои внутренних шагов 1–3
+ * повторяются через 1 минуту (не более 10 раз подряд), сбой шага 4 — только
+ * в следующем цикле. ПБ разных ЦБ обслуживаются параллельно, по одному
+ * воркеру на ЦБ.
  */
 public class AutoExchangeManager {
 
     /** Задержка первого обмена после включения галочки — защита от мисклика. */
     private static final long FIRST_DELAY_MS = 5_000;
-    /** Быстрый повтор при сбоях этапов 1–3. */
+    /** Быстрый повтор при сбоях внутренних шагов 1–3. */
     private static final long QUICK_RETRY_MS = 60_000L;
     private static final int MAX_QUICK_RETRIES = 10;
+    /** Ожидание Ping перед основным этапом: проверка раз в минуту. */
+    private static final long PING_WAIT_MS = 60_000L;
+    /** Пауза между двумя основными этапами, как в прежнем полном обмене. */
+    private static final long MAIN_STAGE_PAUSE_MS = 2_000L;
     /** Период проверки сроков планировщиком. */
     private static final long TICK_MS = 2_000;
 
@@ -42,6 +53,10 @@ public class AutoExchangeManager {
     /** Время ближайшей попытки после ошибки или после включения галочки. */
     private final Map<String, Long> retryAt = new ConcurrentHashMap<>();
     private final Map<String, Integer> quickRetries = new ConcurrentHashMap<>();
+    /** Следующий основной этап незавершённого цикла; отсутствие — начинать с первого. */
+    private final Map<String, MainStage> pendingStage = new ConcurrentHashMap<>();
+    /** ПБ, ожидающие появления Ping; блокировка при этом не применяется. */
+    private final Set<String> waitingPing = ConcurrentHashMap.newKeySet();
     /** По одному исполнителю на ЦБ: ПБ одной ЦБ идут последовательно, разные ЦБ — параллельно. */
     private final Map<String, ExecutorService> centralWorkers = new ConcurrentHashMap<>();
     private final Set<String> runningCentrals = ConcurrentHashMap.newKeySet();
@@ -73,6 +88,11 @@ public class AutoExchangeManager {
 
     public boolean isEnabled(ServerInfo server) {
         return server != null && server.getId() != null && enabledIds.contains(server.getId());
+    }
+
+    /** true, если ПБ ждёт появления Ping перед основным этапом. */
+    public boolean isWaitingForPing(ServerInfo server) {
+        return server != null && server.getId() != null && waitingPing.contains(server.getId());
     }
 
     public boolean hasEnabled() {
@@ -121,6 +141,8 @@ public class AutoExchangeManager {
             enabledIds.add(id);
             retryAt.put(id, System.currentTimeMillis() + FIRST_DELAY_MS);
             quickRetries.remove(id);
+            pendingStage.remove(id);
+            waitingPing.remove(id);
             AppLogger.milestone("АВТООБМЕН: ПБ «" + server.getName()
                     + "» включена; первый обмен через 5 секунд (снимите галочку, чтобы отменить)");
         } else {
@@ -128,6 +150,8 @@ public class AutoExchangeManager {
             retryAt.remove(id);
             lastSuccessAt.remove(id);
             quickRetries.remove(id);
+            pendingStage.remove(id);
+            waitingPing.remove(id);
             AppLogger.info("АВТООБМЕН: ПБ «" + server.getName() + "» выключена");
         }
     }
@@ -142,6 +166,8 @@ public class AutoExchangeManager {
         retryAt.clear();
         lastSuccessAt.clear();
         quickRetries.clear();
+        pendingStage.clear();
+        waitingPing.clear();
         AppLogger.milestone("АВТООБМЕН: остановлен для всех ПБ: " + names);
     }
 
@@ -240,82 +266,199 @@ public class AutoExchangeManager {
         }
     }
 
-    /** Полный обмен одной ПБ: те же четыре этапа, что и ручной «Полный обмен». */
+    /**
+     * Полный обмен одной ПБ: два основных этапа и проверка ПБ по Ping перед
+     * каждым из них. Ожидание Ping не расходует попытки и не блокирует ПБ.
+     */
     private void runFullExchange(ServerInfo peripheral) {
         String id = peripheral.getId();
         if (!enabledIds.contains(id)) {
+            clearPending(id);
             return;
         }
         if (BlockedServers.isBlocked(peripheral)) {
             AppLogger.warn("АВТООБМЕН: ПБ «" + peripheral.getName()
                     + "» заблокирована: " + BlockedServers.reason(peripheral));
+            clearPending(id);
+            retryAt.remove(id);
+            uiRefresh.run();
             return;
         }
         ServerInfo central = findCentral(peripheral);
         if (central == null) {
-            scheduleFailure(peripheral, "не найдена центральная база", null);
+            MainStage current = pendingStage.getOrDefault(id,
+                    MainStage.UNLOAD_CENTER_LOAD_PERIPHERY);
+            clearPending(id);
+            scheduleFailure(peripheral, "не найдена центральная база", current, null);
             return;
         }
         if (!ExchangeService.hasValidExchangeSuffix(central)) {
-            return;
-        }
-        if (!ServerAvailabilityChecker.isAvailable(peripheral)) {
-            scheduleFailure(peripheral, "ПБ недоступна по Ping", null);
-            return;
-        }
-        if (!enabledIds.contains(id)) {
+            clearPending(id);
+            retryAt.remove(id);
+            uiRefresh.run();
             return;
         }
 
         // Страховка от частого повтора, если выполнение прервётся исключением.
         retryAt.put(id, System.currentTimeMillis() + QUICK_RETRY_MS);
-        AppLogger.milestone("АВТООБМЕН: ПБ «" + peripheral.getName() + "» — старт полного обмена (4 этапа)");
-        StageTimer.resetRegistry();
         long exchangeStarted = System.currentTimeMillis();
         try {
-            ExchangeService.ExchangeResult result = ExchangeService.fullExchange(peripheral, central);
-            if (!enabledIds.contains(id)) {
-                // Пока шёл обмен, автообмен ПБ выключили (в т.ч. ручной «Стоп»).
-                retryAt.remove(id);
-                quickRetries.remove(id);
-                return;
-            }
-            if (!result.isSuccess()) {
-                if (isBusyMessage(result.getMessage())) {
-                    // ЦБ занята ручным обменом: это не ошибка ПБ, счётчик не увеличиваем.
-                    retryAt.put(id, System.currentTimeMillis() + 2_000);
+            MainStage stage = pendingStage.getOrDefault(id,
+                    MainStage.UNLOAD_CENTER_LOAD_PERIPHERY);
+            while (true) {
+                if (!enabledIds.contains(id)) {
+                    clearPending(id);
                     return;
                 }
-                if (result.getMessage() != null
-                        && result.getMessage().contains("суффикс обмена")) {
-                    // Суффикс убрали/не заполнили: не расходуем попытки и не блокируем ПБ.
+                // Проверка только перед началом (повтором) основного этапа.
+                if (!ServerAvailabilityChecker.isAvailable(peripheral)) {
+                    waitForPing(peripheral, stage);
+                    return;
+                }
+                if (!enabledIds.contains(id)) {
+                    clearPending(id);
+                    return;
+                }
+                if (waitingPing.remove(id)) {
+                    AppLogger.milestone("АВТООБМЕН: ПБ «" + peripheral.getName()
+                            + "» — связь восстановлена; "
+                            + (stage == MainStage.UNLOAD_CENTER_LOAD_PERIPHERY
+                                    ? "запускаем" : "продолжаем")
+                            + " основной этап «" + stage.getTitle() + "»");
+                }
+                if (BlockedServers.isBlocked(peripheral)) {
+                    AppLogger.warn("АВТООБМЕН: ПБ «" + peripheral.getName()
+                            + "» заблокирована: " + BlockedServers.reason(peripheral));
+                    clearPending(id);
                     retryAt.remove(id);
                     return;
                 }
-                scheduleFailure(peripheral, result.getMessage(), lastStage(peripheral));
+
+                ExchangeService.ExchangeResult result;
+                if (stage == MainStage.UNLOAD_CENTER_LOAD_PERIPHERY) {
+                    AppLogger.milestone("АВТООБМЕН: ПБ «" + peripheral.getName()
+                            + "» — старт полного обмена (2 основных этапа)");
+                    result = ExchangeService.unloadFromCentral(central, List.of(peripheral));
+                } else {
+                    result = ExchangeService.unloadFromPeriphery(peripheral, central);
+                }
+
+                if (!enabledIds.contains(id)) {
+                    // Пока шёл обмен, автообмен ПБ выключили (в т.ч. ручной «Стоп»).
+                    clearPending(id);
+                    return;
+                }
+                if (!result.isSuccess()) {
+                    if (isBusyMessage(result.getMessage())) {
+                        // ЦБ занята ручным обменом: это не ошибка ПБ, счётчик не увеличиваем.
+                        retryAt.put(id, System.currentTimeMillis() + 2_000);
+                        return;
+                    }
+                    if (result.getMessage() != null
+                            && result.getMessage().contains("суффикс обмена")) {
+                        // Суффикс убрали/не заполнили: не расходуем попытки и не блокируем ПБ.
+                        clearPending(id);
+                        retryAt.remove(id);
+                        return;
+                    }
+                    if (isPeripheralPingFailure(peripheral, result.getMessage())) {
+                        waitForPing(peripheral, stage);
+                        return;
+                    }
+                    scheduleFailure(peripheral, result.getMessage(), stage, lastStage(peripheral));
+                    return;
+                }
+
+                if (stage == MainStage.UNLOAD_CENTER_LOAD_PERIPHERY) {
+                    pendingStage.put(id, MainStage.UNLOAD_PERIPHERY_LOAD_CENTER);
+                    if (!pauseBetweenMainStages()) {
+                        return;
+                    }
+                    stage = MainStage.UNLOAD_PERIPHERY_LOAD_CENTER;
+                    continue;
+                }
+
+                clearPending(id);
+                quickRetries.remove(id);
+                lastSuccessAt.put(id, System.currentTimeMillis());
+                retryAt.remove(id);
+                long seconds = (System.currentTimeMillis() - exchangeStarted) / 1000;
+                AppLogger.milestone("АВТООБМЕН: ПБ «" + peripheral.getName()
+                        + "» — успешно завершён за " + seconds + " с; следующий через "
+                        + intervalMinutes(peripheral) + " мин");
                 return;
             }
-
-            quickRetries.remove(id);
-            if (enabledIds.contains(id)) {
-                lastSuccessAt.put(id, System.currentTimeMillis());
-            }
-            retryAt.remove(id);
-            long seconds = (System.currentTimeMillis() - exchangeStarted) / 1000;
-            AppLogger.milestone("АВТООБМЕН: ПБ «" + peripheral.getName()
-                    + "» — успешно завершён за " + seconds + " с; следующий через "
-                    + intervalMinutes(peripheral) + " мин");
         } catch (Exception e) {
-            scheduleFailure(peripheral, "исключение: " + e.getMessage(), lastStage(peripheral));
+            MainStage stage = pendingStage.getOrDefault(id,
+                    MainStage.UNLOAD_CENTER_LOAD_PERIPHERY);
+            scheduleFailure(peripheral, "исключение: " + e.getMessage(), stage,
+                    lastStage(peripheral));
         } finally {
             uiRefresh.run();
         }
     }
 
-    /** Этап, на котором оборвался последний обмен ПБ. */
+    /** Внутренний шаг, на котором оборвался последний обмен ПБ. */
     private static ExchangeStage lastStage(ServerInfo peripheral) {
         ExchangeState state = ExchangeStateStore.get(peripheral);
         return state == null ? null : state.getStage();
+    }
+
+    /** Переводит ПБ в ожидание Ping; попытки и блокировка не расходуются. */
+    private void waitForPing(ServerInfo peripheral, MainStage stage) {
+        String id = peripheral.getId();
+        if (!enabledIds.contains(id)) {
+            clearPending(id);
+            return;
+        }
+        pendingStage.put(id, stage);
+        if (waitingPing.add(id)) {
+            AppLogger.warn("АВТООБМЕН: ПБ «" + peripheral.getName()
+                    + "» — недоступна по Ping; ждём связи для основного этапа «"
+                    + stage.getTitle() + "», проверка раз в минуту (без блокировки).");
+        }
+        retryAt.put(id, System.currentTimeMillis() + PING_WAIT_MS);
+        uiRefresh.run();
+    }
+
+    /** Забывает незавершённый основной этап (успех, отключение, смена настроек). */
+    private void clearPending(String id) {
+        pendingStage.remove(id);
+        waitingPing.remove(id);
+    }
+
+    /**
+     * Сбой из-за пропажи самой ПБ по Ping. Сообщение может быть как в
+     * результате операции, так и в сохранённом состоянии этапа. Ошибки
+     * центрального компьютера сюда не относятся: ЦБ отдельно не ждём.
+     */
+    private static boolean isPeripheralPingFailure(ServerInfo peripheral, String message) {
+        if (isPeripheralPingMessage(message)) {
+            return true;
+        }
+        ExchangeState state = ExchangeStateStore.get(peripheral);
+        return state != null && isPeripheralPingMessage(state.getMessage());
+    }
+
+    private static boolean isPeripheralPingMessage(String message) {
+        if (message == null) {
+            return false;
+        }
+        String lower = message.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("пб недоступна по ping")
+                || lower.contains("периферийный компьютер недоступен по ping")
+                || lower.contains("один из компьютеров недоступен по ping");
+    }
+
+    /** Пауза перед вторым основным этапом; false — поток был прерван. */
+    private static boolean pauseBetweenMainStages() {
+        try {
+            Thread.sleep(MAIN_STAGE_PAUSE_MS);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     /** Обмен не начался, потому что ЦБ уже занята (ручным или авто). */
@@ -334,17 +477,19 @@ public class AutoExchangeManager {
     }
 
     /**
-     * Планирует следующую попытку с учётом этапа сбоя.
-     * Этапы 1–3 — быстрый повтор через минуту, до 10 раз; после 10 неудач
-     * автообмен ПБ блокируется. Этап 4 — только следующий цикл.
+     * Планирует следующую попытку с учётом внутреннего шага сбоя.
+     * Шаги 1–3 — быстрый повтор через минуту, до 10 раз; после 10 неудач
+     * автообмен ПБ блокируется. Шаг 4 — только следующий цикл.
      */
-    private void scheduleFailure(ServerInfo peripheral, String message, ExchangeStage stage) {
+    private void scheduleFailure(ServerInfo peripheral, String message, MainStage mainStage,
+            ExchangeStage stage) {
         String id = peripheral.getId();
         if (BlockedServers.isBlocked(peripheral)) {
             AppLogger.warn("АВТООБМЕН: ПБ «" + peripheral.getName()
                     + "» заблокирована и требует ручного вмешательства: "
                     + BlockedServers.reason(peripheral));
             retryAt.remove(id);
+            clearPending(id);
             uiRefresh.run();
             return;
         }
@@ -353,7 +498,8 @@ public class AutoExchangeManager {
 
         if (stage != ExchangeStage.LOAD_TO_CENTER && retries > MAX_QUICK_RETRIES) {
             String reason = MAX_QUICK_RETRIES + " неудачных попыток автообмена подряд"
-                    + (stage == null ? "" : " (этап " + stageLabel(stage) + ")");
+                    + (mainStage == null ? ""
+                            : " (основной этап «" + mainStage.getTitle() + "»)");
             if (enabledIds.contains(id)) {
                 BlockedServers.block(peripheral, reason);
                 ProblemLog.write("БЛОКИРОВКА", peripheral, reason + ". Последняя ошибка: " + message);
@@ -362,6 +508,7 @@ public class AutoExchangeManager {
             }
             quickRetries.remove(id);
             retryAt.remove(id);
+            clearPending(id);
             uiRefresh.run();
             return;
         }
@@ -376,8 +523,8 @@ public class AutoExchangeManager {
 
         StringBuilder text = new StringBuilder("АВТООБМЕН: ПБ «").append(peripheral.getName())
                 .append("» — ошибка");
-        if (stage != null) {
-            text.append(" на этапе ").append(stageLabel(stage));
+        if (mainStage != null) {
+            text.append(" на основном этапе «").append(mainStage.getTitle()).append("»");
         }
         text.append(": ").append(message == null || message.isBlank() ? "без описания" : message);
         text.append(". Следующая попытка через ")
@@ -385,15 +532,6 @@ public class AutoExchangeManager {
                 .append(quick ? " (быстрый повтор " + retries + " из " + MAX_QUICK_RETRIES + ")" : "");
         AppLogger.warn(text.toString());
         uiRefresh.run();
-    }
-
-    private static String stageLabel(ExchangeStage stage) {
-        return switch (stage) {
-            case UNLOAD_FROM_CENTER -> "1/4 — выгрузка ЦБ";
-            case LOAD_TO_PERIPHERY -> "2/4 — загрузка в ПБ";
-            case UNLOAD_FROM_PERIPHERY -> "3/4 — выгрузка ПБ";
-            case LOAD_TO_CENTER -> "4/4 — загрузка в ЦБ";
-        };
     }
 
     // ===== Вспомогательное =====
@@ -435,5 +573,21 @@ public class AutoExchangeManager {
 
     private static String normalize(String value) {
         return value == null ? "" : value.trim();
+    }
+
+    /** Два основных этапа автообмена; внутри каждого — два шага полного обмена. */
+    private enum MainStage {
+        UNLOAD_CENTER_LOAD_PERIPHERY("выгрузка из ЦБ — загрузка в ПБ"),
+        UNLOAD_PERIPHERY_LOAD_CENTER("выгрузка из ПБ — загрузка в ЦБ");
+
+        private final String title;
+
+        MainStage(String title) {
+            this.title = title;
+        }
+
+        String getTitle() {
+            return title;
+        }
     }
 }
