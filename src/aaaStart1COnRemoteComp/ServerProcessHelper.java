@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -309,39 +310,89 @@ public class ServerProcessHelper {
     private String invoke(String action, String... args) throws IOException, InterruptedException {
         ensureHelperUploaded();
 
+        String outputName = "ae_proc_helper_"
+                + UUID.randomUUID().toString().replace("-", "") + ".out";
+        String outputRemotePath = "c:\\ae\\" + outputName;
         StringBuilder remoteCommand = new StringBuilder();
         remoteCommand.append("cscript.exe //nologo ").append(HELPER_REMOTE_PATH)
                 .append(' ').append(action);
         for (String arg : args) {
             remoteCommand.append(' ').append(arg);
         }
+        // При запуске из Java PsExec вернул только BEGIN, без остальных
+        // строк. Поэтому cscript пишет результат в отдельный файл на
+        // сервере, который затем читается через уже доступную шару ae$.
+        remoteCommand.append(" > ").append(outputRemotePath).append(" 2>&1");
 
-        List<String> cmdList = new ArrayList<>();
-        cmdList.add(PSEXEC_PATH);
-        cmdList.add("-accepteula");
-        cmdList.add("-s");
-        cmdList.add("\\\\" + host);
-        cmdList.add("-u");
-        cmdList.add(username);
-        cmdList.add("-p");
-        cmdList.add(password);
-        cmdList.add("cmd.exe");
-        cmdList.add("/c");
-        cmdList.add(remoteCommand.toString());
+        try {
+            List<String> cmdList = new ArrayList<>();
+            cmdList.add(PSEXEC_PATH);
+            cmdList.add("-accepteula");
+            cmdList.add("-s");
+            cmdList.add("\\\\" + host);
+            cmdList.add("-u");
+            cmdList.add(username);
+            cmdList.add("-p");
+            cmdList.add(password);
+            cmdList.add("cmd.exe");
+            cmdList.add("/c");
+            cmdList.add(remoteCommand.toString());
 
-        String output = runProcess(cmdList,
-                "Превышен таймаут запроса к локальному WMI-помощнику на " + host
-                        + " (" + timeoutSeconds + " сек)");
-        String error = lineStartingWith(output, "ERROR=");
-        if (error != null) {
-            throw new IOException("Локальный WMI-помощник на " + host + ": "
-                    + error.substring("ERROR=".length()));
+            String psexecOutput = runProcess(cmdList,
+                    "Превышен таймаут запроса к локальному WMI-помощнику на " + host
+                            + " (" + timeoutSeconds + " сек)");
+            String output = readHelperOutput(outputName, psexecOutput);
+            String error = lineStartingWith(output, "ERROR=");
+            if (error != null) {
+                throw new IOException("Локальный WMI-помощник на " + host + ": "
+                        + error.substring("ERROR=".length()));
+            }
+            if (lineStartingWith(output, "DONE") == null) {
+                throw new IOException("Локальный WMI-помощник на " + host
+                        + " не вернул результат: " + shortOutput(output)
+                        + "; PsExec: " + shortOutput(psexecOutput));
+            }
+            return output;
+        } finally {
+            deleteHelperOutput(outputName);
         }
-        if (lineStartingWith(output, "DONE") == null) {
-            throw new IOException("Локальный WMI-помощник на " + host
-                    + " не вернул результат: " + shortOutput(output));
+    }
+
+    private String readHelperOutput(String fileName, String psexecOutput)
+            throws IOException, InterruptedException {
+        IOException lastError = null;
+        for (int attempt = 1; attempt <= 10; attempt++) {
+            try {
+                SmbFileTransfer smb = new SmbFileTransfer(host, username, password);
+                String text = smb.readFile("smb://" + host + "/ae$/", fileName, OEM.name());
+                if (text != null && !text.trim().isEmpty()) {
+                    return text;
+                }
+                lastError = new IOException("файл результата пуст");
+            } catch (Exception e) {
+                lastError = new IOException(e.getMessage(), e);
+            }
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw e;
+            }
         }
-        return output;
+        throw new IOException("Локальный WMI-помощник на " + host
+                + " не вернул результат: не удалось прочитать " + fileName
+                + (lastError == null ? "" : " (" + lastError.getMessage() + ")")
+                + "; PsExec: " + shortOutput(psexecOutput), lastError);
+    }
+
+    private void deleteHelperOutput(String fileName) {
+        try {
+            SmbFileTransfer smb = new SmbFileTransfer(host, username, password);
+            smb.delete("smb://" + host + "/ae$/", fileName);
+        } catch (Exception e) {
+            AppLogger.diagnostic("ServerProcessHelper: не удалось удалить " + fileName
+                    + " на " + host + ": " + e.getMessage());
+        }
     }
 
     /**
