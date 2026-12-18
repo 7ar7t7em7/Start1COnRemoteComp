@@ -208,6 +208,7 @@ public class ServerProcessHelper {
     private static final Charset OEM = Charset.forName("Cp866");
     private static final Set<String> UPLOADED_HOSTS = new HashSet<>();
     private static final Object UPLOAD_LOCK = new Object();
+    private static final int MAX_HELPER_ATTEMPTS = 3;
 
     private final String host;
     private final String username;
@@ -310,51 +311,80 @@ public class ServerProcessHelper {
     private String invoke(String action, String... args) throws IOException, InterruptedException {
         ensureHelperUploaded();
 
-        String outputName = "ae_proc_helper_"
-                + UUID.randomUUID().toString().replace("-", "") + ".out";
-        String outputRemotePath = "c:\\ae\\" + outputName;
-        StringBuilder remoteCommand = new StringBuilder();
-        remoteCommand.append("cscript.exe //nologo ").append(HELPER_REMOTE_PATH)
-                .append(' ').append(action);
-        for (String arg : args) {
-            remoteCommand.append(' ').append(arg);
-        }
-        // При запуске из Java PsExec вернул только BEGIN, без остальных
-        // строк. Поэтому cscript пишет результат в отдельный файл на
-        // сервере, который затем читается через уже доступную шару ae$.
-        remoteCommand.append(" > ").append(outputRemotePath).append(" 2>&1");
-
-        try {
-            List<String> cmdList = new ArrayList<>();
-            cmdList.add(PSEXEC_PATH);
-            cmdList.add("-accepteula");
-            cmdList.add("-s");
-            cmdList.add("\\\\" + host);
-            cmdList.add("-u");
-            cmdList.add(username);
-            cmdList.add("-p");
-            cmdList.add(password);
-            cmdList.add("cmd.exe");
-            cmdList.add("/c");
-            cmdList.add(remoteCommand.toString());
-
-            String psexecOutput = runProcess(cmdList,
-                    "Превышен таймаут запроса к локальному WMI-помощнику на " + host
-                            + " (" + timeoutSeconds + " сек)");
-            String output = readHelperOutput(outputName, psexecOutput);
-            String error = lineStartingWith(output, "ERROR=");
-            if (error != null) {
-                throw new IOException("Локальный WMI-помощник на " + host + ": "
-                        + error.substring("ERROR=".length()));
+        for (int attempt = 1; ; attempt++) {
+            String requestId = UUID.randomUUID().toString().replace("-", "");
+            String outputName = "ae_proc_helper_" + requestId + ".out";
+            String outputRemotePath = "c:\\ae\\" + outputName;
+            String helperService = "AEPH" + requestId.substring(0, 12);
+            StringBuilder remoteCommand = new StringBuilder();
+            remoteCommand.append("cscript.exe //nologo ").append(HELPER_REMOTE_PATH)
+                    .append(' ').append(action);
+            for (String arg : args) {
+                remoteCommand.append(' ').append(arg);
             }
-            if (lineStartingWith(output, "DONE") == null) {
-                throw new IOException("Локальный WMI-помощник на " + host
-                        + " не вернул результат: " + shortOutput(output)
-                        + "; PsExec: " + shortOutput(psexecOutput));
+            // При запуске из Java PsExec вернул только BEGIN, без остальных
+            // строк. Поэтому cscript пишет результат в отдельный файл на
+            // сервере, который затем читается через уже доступную шару ae$.
+            remoteCommand.append(" > ").append(outputRemotePath).append(" 2>&1");
+
+            boolean interrupted = false;
+            try {
+                List<String> cmdList = new ArrayList<>();
+                cmdList.add(PSEXEC_PATH);
+                cmdList.add("-accepteula");
+                cmdList.add("-s");
+                // Своя служба PsExec на запрос: PSEXESVC уже занят запуском
+                // BAT, параллельный запрос к той же службе периодически падал
+                // с «Error reading public key length from PsExec services».
+                cmdList.add("-r");
+                cmdList.add(helperService);
+                cmdList.add("\\\\" + host);
+                cmdList.add("-u");
+                cmdList.add(username);
+                cmdList.add("-p");
+                cmdList.add(password);
+                cmdList.add("cmd.exe");
+                cmdList.add("/c");
+                cmdList.add(remoteCommand.toString());
+
+                ProcessOutput psexec = runProcess(cmdList,
+                        "Превышен таймаут запроса к локальному WMI-помощнику на " + host
+                                + " (" + timeoutSeconds + " сек)");
+                interrupted = psexec.interrupted;
+                String output = readHelperOutput(outputName, psexec.output);
+                String error = lineStartingWith(output, "ERROR=");
+                if (error != null) {
+                    throw new IOException("Локальный WMI-помощник на " + host + ": "
+                            + error.substring("ERROR=".length()));
+                }
+                if (lineStartingWith(output, "DONE") == null) {
+                    throw new RetryableHelperException("Локальный WMI-помощник на " + host
+                            + " не вернул результат: " + shortOutput(output)
+                            + "; PsExec: " + shortOutput(psexec.output));
+                }
+                return output;
+            } catch (RetryableHelperException e) {
+                if (interrupted || attempt >= MAX_HELPER_ATTEMPTS) {
+                    throw e;
+                }
+                AppLogger.diagnostic("ServerProcessHelper: запрос " + action + " к " + host
+                        + " не удался (" + e.getMessage() + "); повтор "
+                        + (attempt + 1) + " из " + MAX_HELPER_ATTEMPTS);
+                try {
+                    Thread.sleep(500L * attempt);
+                } catch (InterruptedException ie) {
+                    interrupted = true;
+                    throw ie;
+                }
+            } catch (InterruptedException e) {
+                interrupted = true;
+                throw e;
+            } finally {
+                deleteHelperOutput(outputName);
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
             }
-            return output;
-        } finally {
-            deleteHelperOutput(outputName);
         }
     }
 
@@ -379,7 +409,7 @@ public class ServerProcessHelper {
                 throw e;
             }
         }
-        throw new IOException("Локальный WMI-помощник на " + host
+        throw new RetryableHelperException("Локальный WMI-помощник на " + host
                 + " не вернул результат: не удалось прочитать " + fileName
                 + (lastError == null ? "" : " (" + lastError.getMessage() + ")")
                 + "; PsExec: " + shortOutput(psexecOutput), lastError);
@@ -420,8 +450,8 @@ public class ServerProcessHelper {
         }
     }
 
-    private String runProcess(List<String> commandLine, String timeoutMessage)
-            throws IOException, InterruptedException {
+    private ProcessOutput runProcess(List<String> commandLine, String timeoutMessage)
+            throws IOException {
         ProcessBuilder builder = new ProcessBuilder(commandLine);
         builder.redirectErrorStream(true);
         Process process = builder.start();
@@ -438,23 +468,66 @@ public class ServerProcessHelper {
         reader.setDaemon(true);
         reader.start();
 
-        boolean finished;
-        try {
-            finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            process.destroyForcibly();
-            throw e;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+        boolean finished = false;
+        boolean interrupted = false;
+        while (!finished) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) {
+                break;
+            }
+            try {
+                finished = process.waitFor(remaining, TimeUnit.NANOSECONDS);
+            } catch (InterruptedException e) {
+                // Остановка сторожа не должна обрывать уже запущенный PsExec:
+                // иначе на сервере остаётся незавершённая служба/запрос.
+                interrupted = true;
+            }
         }
         if (!finished) {
             process.destroyForcibly();
-            reader.join(2000);
+            try {
+                reader.join(2000);
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
             throw new IOException(timeoutMessage);
         }
-        reader.join(2000);
+        try {
+            reader.join(2000);
+        } catch (InterruptedException e) {
+            interrupted = true;
+        }
         if (readError[0] != null) {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
             throw readError[0];
         }
-        return new String(output.toByteArray(), OEM);
+        return new ProcessOutput(new String(output.toByteArray(), OEM), interrupted);
+    }
+
+    private static final class ProcessOutput {
+        final String output;
+        final boolean interrupted;
+
+        ProcessOutput(String output, boolean interrupted) {
+            this.output = output;
+            this.interrupted = interrupted;
+        }
+    }
+
+    private static final class RetryableHelperException extends IOException {
+        RetryableHelperException(String message) {
+            super(message);
+        }
+
+        RetryableHelperException(String message, Throwable cause) {
+            super(message, cause);
+        }
     }
 
     private static List<ProcessEntry> parseProcessEntries(String output) throws IOException {
