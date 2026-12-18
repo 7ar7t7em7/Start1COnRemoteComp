@@ -7,7 +7,7 @@
 (https://github.com/7ar7t7em7/Start1COnRemoteComp); прежняя закладка `origin`
 на локальную копию удалена, сама копия на диске не тронута.
 **Не коммитить:** `src.rar` (лежит в корне, не отслеживается), `bin/`,
-`build-check/`, `LogForDryTest/`, присланные в чат логи (`app_*.log`,
+`build-check/`, присланные в чат логи (`app_*.log`,
 `hangwatch_*.csv`, `261209_*.txt`), `forAnalyze/`.
 
 ## 1. Что прочитать в первую очередь
@@ -23,8 +23,6 @@
 
 ## 2. Что уже сделано
 
-- Сухой прогон `simulate` (`DryRunSimulator`, `DryRunSettings`,
-  `DryRunReport`, `DryRunEvent`) с журналом/CSV/сводкой в `LogForDryTest/`.
 - Автообмен выбранных ПБ: пункт «Автообмен» в контекстном меню,
   `AutoExchangeManager`, первый запуск через 5 секунд, интервал из карточки
   ПБ (0/пусто = 30 минут). Выбор **не сохраняется**: после запуска приложения
@@ -127,7 +125,6 @@ Eclipse: Main class `aaaStart1COnRemoteComp.MainApp`, VM-аргументы:
 | `ServerStorage`, `ExchangeStateStore` | `1c_servers.json`, `exchange_state.json` |
 | `LogMonitor`, `LogTimeline` | ожидание/разбор логов 1С |
 | `RemoteExecutor`, `WmiBatRunner`, `SmbFileTransfer` | запуск и передача |
-| `DryRun*` | сухой прогон `simulate` |
 
 ## 5. Инциденты и что выяснено
 
@@ -345,11 +342,10 @@ SMP, загрузка в ЦБ (14:38 и 14:53): лог 1С вырос до 118 5
 
 10. `batchable` и батчинг (`PROJECT_NOTES` 3.3, раздел 4.3 заметки) — после
     накопления статистики интервалов.
-11. `observe`-режим сухого прогона (раздел 11 заметки).
-12. Переработка сообщений журнала — **начата 2026-12-10**, см. §7.1 и
+11. Переработка сообщений журнала — **начата 2026-12-10**, см. §7.1 и
     `NOTE_logging_rework.md`.
-13. Анализатор обменов (`NOTE_exchange_log_analysis.md`).
-14. Уход от WMI к PsExec для метрик и kill (решение 2026-12-08) — после п. 7.
+12. Анализатор обменов (`NOTE_exchange_log_analysis.md`).
+13. Уход от WMI к PsExec для метрик и kill (решение 2026-12-08) — после п. 7.
 
 ### 7.4. Ждёт решения пользователя
 
