@@ -96,8 +96,9 @@
 - **Удалённый WMI убран (2026-12-18):** `WmiBatRunner` удалён. Процессы 1С
   ищутся, метрики читаются и kill выполняется через `ServerProcessHelper`:
   на сервере через PsExec запускается `cscript.exe c:\ae\ae_proc_helper.vbs`
-  (локальный WMI). Helper загружается через SMB `ae$` при первом запросе за
-  запуск приложения. Запуск BAT везде через PsExec; чекбокс
+  (локальный WMI). Текст helper встроен в `ServerProcessHelper.java`
+  (отдельного файла-ресурса нет) и загружается через SMB `ae$` при первом
+  запросе за запуск приложения. Запуск BAT везде через PsExec; чекбокс
   «Использовать PsExec» и поле `usePsExec` удалены. «Своим» считается
   только конфигуратор, запущенный приложением (в командной строке
   `/@c:\ae\aeparams_<суффикс>.prm`); ручной не блокируется и не
@@ -147,7 +148,7 @@ Eclipse: Main class `aaaStart1COnRemoteComp.MainApp`, VM-аргументы:
 | `AppPaths` | базовый каталог данных |
 | `ServerStorage`, `ExchangeStateStore` | `1c_servers.json`, `exchange_state.json` |
 | `LogMonitor`, `LogTimeline` | ожидание/разбор логов 1С |
-| `RemoteExecutor`, `ServerProcessHelper`, `ae_proc_helper.vbs`, `SmbFileTransfer` | запуск BAT через PsExec, локальный WMI-помощник и передача файлов |
+| `RemoteExecutor`, `ServerProcessHelper`, `SmbFileTransfer` | запуск BAT через PsExec, встроенный локальный WMI-помощник и передача файлов |
 
 ## 5. Инциденты и что выяснено
 
@@ -276,8 +277,15 @@ SMP, загрузка в ЦБ (14:38 и 14:53): лог 1С вырос до 118 5
   удалены. Полное описание — `NOTE_local_wmi_helper.md`.
 - **Проверка кода:** сборка `javac` и `run.bat build`; временные тесты
   разбора `list`/`metrics`, фильтра по реальной строке 1С из журнала.
-- **Осталось:** `exists`/`terminate`, живой обмен и `hangwatch`; проверить
-  сервер с UAC (Ялта).
+- **Проверено пользователем:** `exists`/`metrics`/`terminate` вручную через
+  PsExec для PID 3024 (`ping.exe`): `FOUND=1`, метрики, `RC=0`, затем
+  `FOUND=0`.
+- **Исправлено после живой выкладки:** 2026-12-18 в 19:39 приложение писало
+  `в classpath нет ae_proc_helper.vbs` — внешний VBScript не был скопирован в
+  `bin` на ПК приложения. Теперь скрипт встроен прямо в
+  `ServerProcessHelper.java`; отдельный `ae_proc_helper.vbs` удалён.
+- **Осталось:** живой обмен через приложение после повторной выкладки
+  (запись метрик в `hangwatch`, kill); проверить сервер с UAC (Ялта).
 
 ## 6. Что важно знать про сторож
 
