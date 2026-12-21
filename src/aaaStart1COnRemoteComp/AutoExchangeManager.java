@@ -14,10 +14,12 @@ import java.util.concurrent.Executors;
  *
  * Планировщик работает в отдельном daemon-потоке, пока открыто приложение.
  * Полный обмен состоит из двух основных этапов: «выгрузка из ЦБ — загрузка
- * в ПБ» и «выгрузка из ПБ — загрузка в ЦБ». Перед каждым основным этапом
+ * в ПБ» и «выгрузка из ПБ — загрузка в ЦБ». Каждый основной этап проходит
+ * три шага: выгрузка из источника, отправка файла через локальный Temp и
+ * загрузка в получателя. Перед каждым шагом и его повтором
  * проверяется доступность ПБ по Ping. Если ПБ недоступна, автообмен не
  * блокируется: он ждёт и проверяет Ping раз в минуту, а после появления связи
- * продолжает с того основного этапа, на котором остановился. ЦБ при этом
+ * продолжает с того шага, на котором остановился. ЦБ при этом
  * считается доступной. Внутри одной ЦБ — строго по одной базе; ПБ разных ЦБ
  * могут обмениваться одновременно. Интервал берётся из карточки ПБ (поле
  * «Интервал обмена»), если не задан — 30 минут.
@@ -27,10 +29,11 @@ import java.util.concurrent.Executors;
  * основной этап тоже не сохраняются: после повторного включения обмен
  * начинается с первого основного этапа.
  *
- * Остальные ошибки обрабатываются как раньше: сбои внутренних шагов 1–3
- * повторяются через 1 минуту (не более 10 раз подряд), сбой шага 4 — только
- * в следующем цикле. ПБ разных ЦБ обслуживаются параллельно, по одному
- * воркеру на ЦБ.
+ * После сбоя повтор начинается с упавшего шага, а не с начала основного
+ * этапа: уже успешные выгрузка и отправка повторно не выполняются. Сбои
+ * шагов выгрузки, отправки и загрузки в ПБ повторяются через 1 минуту (не
+ * более 10 раз подряд), сбой загрузки в ЦБ — только в следующем цикле.
+ * ПБ разных ЦБ обслуживаются параллельно, по одному воркеру на ЦБ.
  */
 public class AutoExchangeManager {
 
@@ -55,6 +58,8 @@ public class AutoExchangeManager {
     private final Map<String, Integer> quickRetries = new ConcurrentHashMap<>();
     /** Следующий основной этап незавершённого цикла; отсутствие — начинать с первого. */
     private final Map<String, MainStage> pendingStage = new ConcurrentHashMap<>();
+    /** Шаг, с которого нужно продолжить основной этап после сбоя. */
+    private final Map<String, ExchangeStage> pendingStep = new ConcurrentHashMap<>();
     /** ПБ, ожидающие появления Ping; блокировка при этом не применяется. */
     private final Set<String> waitingPing = ConcurrentHashMap.newKeySet();
     /** По одному исполнителю на ЦБ: ПБ одной ЦБ идут последовательно, разные ЦБ — параллельно. */
@@ -142,6 +147,7 @@ public class AutoExchangeManager {
             retryAt.put(id, System.currentTimeMillis() + FIRST_DELAY_MS);
             quickRetries.remove(id);
             pendingStage.remove(id);
+            pendingStep.remove(id);
             waitingPing.remove(id);
             AppLogger.milestone("АВТООБМЕН: ПБ «" + server.getName()
                     + "» включена; первый обмен через 5 секунд (снимите галочку, чтобы отменить)");
@@ -151,6 +157,7 @@ public class AutoExchangeManager {
             lastSuccessAt.remove(id);
             quickRetries.remove(id);
             pendingStage.remove(id);
+            pendingStep.remove(id);
             waitingPing.remove(id);
             AppLogger.info("АВТООБМЕН: ПБ «" + server.getName() + "» выключена");
         }
@@ -167,6 +174,7 @@ public class AutoExchangeManager {
         lastSuccessAt.clear();
         quickRetries.clear();
         pendingStage.clear();
+        pendingStep.clear();
         waitingPing.clear();
         AppLogger.milestone("АВТООБМЕН: остановлен для всех ПБ: " + names);
     }
@@ -299,17 +307,32 @@ public class AutoExchangeManager {
             return;
         }
 
+        MainStage stage = pendingStage.getOrDefault(id,
+                MainStage.UNLOAD_CENTER_LOAD_PERIPHERY);
+        ExchangeStage step = pendingStep.get(id);
+        boolean resuming = step != null && isStepOf(stage, step);
+        if (!resuming) {
+            step = firstStep(stage);
+        }
         // Страховка от частого повтора, если выполнение прервётся исключением.
         retryAt.put(id, System.currentTimeMillis() + QUICK_RETRY_MS);
         long exchangeStarted = System.currentTimeMillis();
+        if (resuming) {
+            AppLogger.info("АВТООБМЕН: ПБ «" + peripheral.getName()
+                    + "» — продолжаем основной этап «" + stage.getTitle()
+                    + "» с шага «" + step.getTitle() + "»");
+        } else if (stage == MainStage.UNLOAD_CENTER_LOAD_PERIPHERY) {
+            AppLogger.milestone("АВТООБМЕН: ПБ «" + peripheral.getName()
+                    + "» — старт полного обмена (2 основных этапа)");
+        }
         try {
-            MainStage stage = pendingStage.getOrDefault(id,
-                    MainStage.UNLOAD_CENTER_LOAD_PERIPHERY);
             while (true) {
                 if (!enabledIds.contains(id)) {
                     clearPending(id);
                     return;
                 }
+                pendingStage.put(id, stage);
+                pendingStep.put(id, step);
                 // Проверка только перед началом (повтором) основного этапа.
                 if (!ServerAvailabilityChecker.isAvailable(peripheral)) {
                     waitForPing(peripheral, stage);
@@ -334,14 +357,7 @@ public class AutoExchangeManager {
                     return;
                 }
 
-                ExchangeService.ExchangeResult result;
-                if (stage == MainStage.UNLOAD_CENTER_LOAD_PERIPHERY) {
-                    AppLogger.milestone("АВТООБМЕН: ПБ «" + peripheral.getName()
-                            + "» — старт полного обмена (2 основных этапа)");
-                    result = ExchangeService.unloadFromCentral(central, List.of(peripheral));
-                } else {
-                    result = ExchangeService.unloadFromPeriphery(peripheral, central);
-                }
+                ExchangeService.ExchangeResult result = executeStep(step, peripheral, central);
 
                 if (!enabledIds.contains(id)) {
                     // Пока шёл обмен, автообмен ПБ выключили (в т.ч. ручной «Стоп»).
@@ -365,16 +381,25 @@ public class AutoExchangeManager {
                         waitForPing(peripheral, stage);
                         return;
                     }
-                    scheduleFailure(peripheral, result.getMessage(), stage, lastStage(peripheral));
+                    scheduleFailure(peripheral, result.getMessage(), stage, step);
                     return;
                 }
 
+                ExchangeStage nextStep = nextStep(step);
+                if (nextStep != null) {
+                    step = nextStep;
+                    pendingStep.put(id, step);
+                    continue;
+                }
+
                 if (stage == MainStage.UNLOAD_CENTER_LOAD_PERIPHERY) {
-                    pendingStage.put(id, MainStage.UNLOAD_PERIPHERY_LOAD_CENTER);
+                    stage = MainStage.UNLOAD_PERIPHERY_LOAD_CENTER;
+                    step = firstStep(stage);
+                    pendingStage.put(id, stage);
+                    pendingStep.put(id, step);
                     if (!pauseBetweenMainStages()) {
                         return;
                     }
-                    stage = MainStage.UNLOAD_PERIPHERY_LOAD_CENTER;
                     continue;
                 }
 
@@ -389,12 +414,66 @@ public class AutoExchangeManager {
                 return;
             }
         } catch (Exception e) {
-            MainStage stage = pendingStage.getOrDefault(id,
+            MainStage failedStage = pendingStage.getOrDefault(id,
                     MainStage.UNLOAD_CENTER_LOAD_PERIPHERY);
-            scheduleFailure(peripheral, "исключение: " + e.getMessage(), stage,
-                    lastStage(peripheral));
+            ExchangeStage failedStep = pendingStep.get(id);
+            scheduleFailure(peripheral, "исключение: " + e.getMessage(), failedStage,
+                    failedStep == null ? lastStage(peripheral) : failedStep);
         } finally {
             uiRefresh.run();
+        }
+    }
+
+    private static boolean isStepOf(MainStage stage, ExchangeStage step) {
+        if (stage == MainStage.UNLOAD_CENTER_LOAD_PERIPHERY) {
+            return step == ExchangeStage.UNLOAD_FROM_CENTER
+                    || step == ExchangeStage.SEND_TO_PERIPHERY
+                    || step == ExchangeStage.LOAD_TO_PERIPHERY;
+        }
+        return step == ExchangeStage.UNLOAD_FROM_PERIPHERY
+                || step == ExchangeStage.SEND_TO_CENTER
+                || step == ExchangeStage.LOAD_TO_CENTER;
+    }
+
+    private static ExchangeStage firstStep(MainStage stage) {
+        return stage == MainStage.UNLOAD_CENTER_LOAD_PERIPHERY
+                ? ExchangeStage.UNLOAD_FROM_CENTER
+                : ExchangeStage.UNLOAD_FROM_PERIPHERY;
+    }
+
+    private static ExchangeStage nextStep(ExchangeStage step) {
+        switch (step) {
+            case UNLOAD_FROM_CENTER:
+                return ExchangeStage.SEND_TO_PERIPHERY;
+            case SEND_TO_PERIPHERY:
+                return ExchangeStage.LOAD_TO_PERIPHERY;
+            case UNLOAD_FROM_PERIPHERY:
+                return ExchangeStage.SEND_TO_CENTER;
+            case SEND_TO_CENTER:
+                return ExchangeStage.LOAD_TO_CENTER;
+            default:
+                return null;
+        }
+    }
+
+    private static ExchangeService.ExchangeResult executeStep(ExchangeStage step,
+            ServerInfo peripheral, ServerInfo central) {
+        switch (step) {
+            case UNLOAD_FROM_CENTER:
+                return ExchangeService.unloadCenterDataForPeriphery(peripheral, central);
+            case SEND_TO_PERIPHERY:
+                return ExchangeService.sendCenterFileToPeriphery(peripheral, central);
+            case LOAD_TO_PERIPHERY:
+                return ExchangeService.loadToPeripheryOnly(peripheral, central);
+            case UNLOAD_FROM_PERIPHERY:
+                return ExchangeService.unloadFromPeripheryOnly(peripheral, central);
+            case SEND_TO_CENTER:
+                return ExchangeService.sendPeripheryFileToCenter(peripheral, central);
+            case LOAD_TO_CENTER:
+                return ExchangeService.loadToCenterOnly(central, peripheral);
+            default:
+                return new ExchangeService.ExchangeResult(false,
+                        "Неизвестный шаг автообмена: " + step);
         }
     }
 
@@ -424,6 +503,7 @@ public class AutoExchangeManager {
     /** Забывает незавершённый основной этап (успех, отключение, смена настроек). */
     private void clearPending(String id) {
         pendingStage.remove(id);
+        pendingStep.remove(id);
         waitingPing.remove(id);
     }
 
@@ -575,7 +655,7 @@ public class AutoExchangeManager {
         return value == null ? "" : value.trim();
     }
 
-    /** Два основных этапа автообмена; внутри каждого — два шага полного обмена. */
+    /** Два основных этапа автообмена; внутри каждого — три шага через Temp. */
     private enum MainStage {
         UNLOAD_CENTER_LOAD_PERIPHERY("выгрузка из ЦБ — загрузка в ПБ"),
         UNLOAD_PERIPHERY_LOAD_CENTER("выгрузка из ПБ — загрузка в ЦБ");
