@@ -2,14 +2,11 @@
 
 **Дата:** 2026-12-22.
 **Рабочая копия:** `C:\Users\a.dubinskiy\git\zCopy_Start1COnRemoteComp`.
-**Ветки:** локальный `master` (`19d5924`) содержит влитые
-`feature/max-load-duration` и `chore/remove-dry-run`; на GitHub `master` и `dev`
-пока на `537347e`. Текущая ветка — `feature/temp-exchange-menu` (от
-незамержённой `feature/local-wmi-helper`, `1878288`); в ней обмен через
-Temp и новые подменю ПБ от 2026-12-21 (`a299104`), а также уточнения
-2026-12-22: «Автообмен» первым пунктом меню ПБ и без дублирующих сводок
-загрузки. В `feature/local-wmi-helper` —
-изменения 2026-12-18 по отказу от удалённого WMI. Remote один — `github`
+**Ветки:** 2026-12-22 все локальные ветки влиты fast-forward в `master`;
+вершина кода — `90d7cf1` (Temp-обмен, меню ПБ, уточнения журнала).
+`master` отправлен в `github/master`. `github/dev` пока на `537347e`,
+локальный `dev` — на `2d2476f` (его коммиты входят в `master`).
+Remote один — `github`
 (https://github.com/7ar7t7em7/Start1COnRemoteComp); прежняя закладка `origin`
 на локальную копию удалена, сама копия на диске не тронута.
 **Не коммитить:** `src.rar` (лежит в корне, не отслеживается), `bin/`,
@@ -501,16 +498,13 @@ SMP, загрузка в ЦБ (14:38 и 14:53): лог 1С вырос до 118 5
 
 ## 8. Ветки и git
 
-- Локальный `master` (`19d5924`) — в него влиты `feature/max-load-duration` и
-  `chore/remove-dry-run`; на GitHub не отправлен.
-- Локальный `dev` (`2d2476f`) — рабочая ветка, обновлена от `master`; содержит
-  изменения 2026-12-18; на GitHub не отправлена.
-- `feature/local-wmi-helper` (`1878288`, от `dev`): удалённый WMI заменён
-  локальным helper; сюда же добавлена заметка об отложенных таймаутах `.100`.
-  В `dev`/`master` не влита, push не выполнялся.
-- Текущая ветка — `feature/temp-exchange-menu` (от `feature/local-wmi-helper`):
-  Temp-обмен и новые подменю ПБ. В `dev`/`master` не влита, push не выполнялся.
-- `github/master` и `github/dev` пока на `537347e`; push не выполнялся.
+- Текущая ветка — `master` (`90d7cf1`, затем коммит документации); 2026-12-22
+  в неё fast-forward влиты все локальные ветки: `dev` (`2d2476f`),
+  `feature/local-wmi-helper` (`1878288`), `feature/temp-exchange-menu`
+  (`90d7cf1`), `feature/max-load-duration` (`1cf42c3`) и
+  `chore/remove-dry-run` (`32d8f31`). Не влитых веток нет.
+- `master` отправлен в `github/master` 2026-12-22. `github/dev` не обновлялся
+  и пока указывает на `537347e`.
 - Remote один — `github`; `master` отслеживает `github/master`.
 - Merge/push — только по явной команде.
 
