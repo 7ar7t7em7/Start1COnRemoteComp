@@ -745,7 +745,6 @@ public class ExchangeService {
                     }
                     return loadToCenter(centralServer, peripheralServer, opId, size);
                 });
-        StageTimer.reportAll("Загрузка в центр из " + peripheralServer.getName(), result.isSuccess());
         return result;
     }
 
@@ -788,7 +787,6 @@ public class ExchangeService {
                     }
                     return loadToPeriphery(peripheralServer, centralServer, opId, size);
                 });
-        StageTimer.reportAll("Загрузка в " + peripheralServer.getName(), result.isSuccess());
         return result;
     }
 
@@ -827,7 +825,6 @@ public class ExchangeService {
                 });
                 if (!result.isSuccess()) allSuccess = false;
             }
-                StageTimer.reportAll("Загрузка в периферию", allSuccess);
                 return new ExchangeResult(allSuccess, allSuccess
                         ? "Загрузка в периферию завершена"
                         : "Не все ПБ удалось загрузить");
