@@ -4,8 +4,8 @@
 **Рабочая копия:** `C:\Users\a.dubinskiy\git\zCopy_Start1COnRemoteComp`.
 **Ветки:** 2026-12-22 все локальные ветки влиты fast-forward в `master`;
 вершина кода — `90d7cf1` (Temp-обмен, меню ПБ, уточнения журнала).
-`master` отправлен в `github/master`. `github/dev` пока на `537347e`,
-локальный `dev` — на `2d2476f` (его коммиты входят в `master`).
+`master` отправлен в `github/master`. Ветка `github/dev` удалена 2026-12-22;
+локальный `dev` сохранён на `2d2476f` (его коммиты входят в `master`).
 Remote один — `github`
 (https://github.com/7ar7t7em7/Start1COnRemoteComp); прежняя закладка `origin`
 на локальную копию удалена, сама копия на диске не тронута.
@@ -503,8 +503,9 @@ SMP, загрузка в ЦБ (14:38 и 14:53): лог 1С вырос до 118 5
   `feature/local-wmi-helper` (`1878288`), `feature/temp-exchange-menu`
   (`90d7cf1`), `feature/max-load-duration` (`1cf42c3`) и
   `chore/remove-dry-run` (`32d8f31`). Не влитых веток нет.
-- `master` отправлен в `github/master` 2026-12-22. `github/dev` не обновлялся
-  и пока указывает на `537347e`.
+- `master` отправлен в `github/master` 2026-12-22. Ветка `dev` удалена на
+  GitHub по команде пользователя; локальная `dev` (`2d2476f`) сохранена, её
+  коммиты входят в `master`.
 - Remote один — `github`; `master` отслеживает `github/master`.
 - Merge/push — только по явной команде.
 

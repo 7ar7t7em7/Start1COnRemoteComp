@@ -924,5 +924,11 @@ Temp; исходник остаётся. При ошибке доставки п
 `feature/temp-exchange-menu` (`90d7cf1`), а также уже влитые ранее
 `feature/max-load-duration` и `chore/remove-dry-run`. Не влитых веток не
 осталось; вершина кода — `90d7cf1`. Сборка `run.bat build` на `master` —
-успешно. Ветка `master` отправлена в `github/master`; `github/dev` не
-обновлялся и остаётся на `537347e`.
+успешно. Ветка `master` отправлена в `github/master`; на тот момент
+`github/dev` оставался на `537347e`.
+
+### 6.34. 2026-12-22 — ветка dev удалена на GitHub
+
+По команде пользователя отправленная на GitHub ветка `dev` удалена
+(`git push github --delete dev`). На GitHub осталась только `master`;
+локальная `dev` (`2d2476f`) сохранена, все её коммиты входят в `master`.
