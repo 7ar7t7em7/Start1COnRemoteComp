@@ -428,8 +428,8 @@ public class MainController {
                 if (s != null) onPingServer(s);
             });
 
-            ContextMenu menu = new ContextMenu(unloadItem, loadItem, centerMenu, peripheryMenu,
-                    autoExchangeItem, stopItem, stopAutoExchangeItem, unblockItem,
+            ContextMenu menu = new ContextMenu(autoExchangeItem, unloadItem, loadItem, centerMenu,
+                    peripheryMenu, stopItem, stopAutoExchangeItem, unblockItem,
                     new SeparatorMenuItem(), pingItem, editItem);
             row.setContextMenu(menu);
 
